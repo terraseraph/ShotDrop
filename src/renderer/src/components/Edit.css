@@ -202,6 +202,12 @@
 .rt-spot .ring { fill: rgba(91, 167, 247, 0.12); stroke: rgba(255, 255, 255, 0.7); stroke-width: 1.5; cursor: move; }
 .rt-spot.on .ring { stroke: var(--sync); stroke-width: 2; }
 .rt-spot .source { fill: transparent; stroke: var(--sync); stroke-width: 1.5; stroke-dasharray: 4 3; cursor: move; }
+.rt-radial .inner { fill: rgba(0, 0, 0, 0.45); stroke: var(--accent); stroke-width: 2; cursor: ew-resize; }
+.rt-overlay.adding .inner { cursor: crosshair; }
+.rt-stroke.live.thin { opacity: 0.6; }
+.rt-marks { margin-top: 2px; }
+/* Off-hover, the selected tool stays shown (what you're adjusting in the panel). */
+.rt-overlay.auto > .on { opacity: 1; }
 .rt-spot .stretch { fill: var(--sync); stroke: #fff; stroke-width: 2; cursor: grab; }
 .rt-spot .size { fill: #fff; stroke: var(--sync); stroke-width: 2; cursor: ew-resize; }
 .rt-overlay.adding .stretch, .rt-overlay.adding .size { cursor: crosshair; }

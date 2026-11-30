@@ -6,7 +6,8 @@ import { Slider } from './Slider'
 
 export type Sel = { kind: 'local' | 'spot' | 'stroke'; i: number } | null
 export type Adding = 'radial' | 'spot' | 'dodge' | 'burn' | null
-export interface Brush { size: number; strength: number; soft: number } // size % of long edge, strength 0..100, soft 0..100
+/** size % of long edge, strength 0..100, soft 0..100; marks: draw the dodge & burn strokes over the photo. */
+export interface Brush { size: number; strength: number; soft: number; marks?: boolean }
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v))
 
@@ -137,6 +138,12 @@ export function RetouchPanel(p: PanelProps) {
           <Slider label="Softness" value={p.brush.soft} min={0} max={100} reset={60} onChange={(v) => p.setBrush({ ...p.brush, soft: v })} />
         </div>
       )}
+      {(brushing || strokes.length > 0) && (
+        <label className="rt-check rt-marks" title="Hide the stroke lines to judge the effect; a selected stroke still shows">
+          <input type="checkbox" checked={p.brush.marks !== false} onChange={(e) => p.setBrush({ ...p.brush, marks: e.target.checked })} />
+          Show dodge &amp; burn marks <span className="key">M</span>
+        </label>
+      )}
 
       <div className="rt-list">
         {locals.map((l, i) => item('local', i, l.label || `Radial ${i + 1}`, 'radial', 'local'))}
@@ -251,7 +258,7 @@ interface OverlayProps {
   auto?: boolean
 }
 
-type Drag = { what: 'center' | 'edge' | 'spot' | 'source' | 'stretch' | 'size'; kind: 'local' | 'spot'; i: number }
+type Drag = { what: 'center' | 'edge' | 'inner' | 'spot' | 'source' | 'stretch' | 'size'; kind: 'local' | 'spot'; i: number }
 
 /** Handles for the radials, spot fixes and dodge & burn strokes, drawn over the photo where object-fit: contain puts it. */
 export function RetouchOverlay(o: OverlayProps) {
@@ -341,6 +348,8 @@ export function RetouchOverlay(o: OverlayProps) {
           local: (r.local ?? []).map((l, j) => {
             if (j !== d.i) return l
             if (d.what === 'edge') return { ...l, r: Math.min(1, Math.max(0.01, Math.hypot((x - l.x) * dw, (y - l.y) * dh) / long)) }
+            // The inner circle is where the effect is full strength: its radius sets the feather.
+            if (d.what === 'inner') return { ...l, feather: Math.round(Math.min(100, Math.max(0, 100 * (1 - Math.hypot((x - l.x) * dw, (y - l.y) * dh) / (l.r * long))))) }
             return { ...l, x: cx, y: cy }
           })
         }
@@ -390,6 +399,7 @@ export function RetouchOverlay(o: OverlayProps) {
       {size.cw > 0 &&
         (o.recipe.strokes ?? []).map((s, i) => {
           const on = o.sel?.kind === 'stroke' && o.sel.i === i
+          if (o.brush.marks === false && !on) return null
           return (
             <polyline
               key={`k${i}`}
@@ -406,9 +416,9 @@ export function RetouchOverlay(o: OverlayProps) {
         })}
       {live && (
         <polyline
-          className={`rt-stroke live ${o.adding === 'burn' ? 'burn' : 'dodge'}`}
+          className={`rt-stroke live ${o.adding === 'burn' ? 'burn' : 'dodge'} ${o.brush.marks === false ? 'thin' : ''}`}
           points={(live.length === 1 ? [live[0], live[0]] : live).map(([x, y]) => `${X(x)},${Y(y)}`).join(' ')}
-          strokeWidth={(o.brush.size / 100) * long}
+          strokeWidth={o.brush.marks === false ? 1.5 : (o.brush.size / 100) * long}
         />
       )}
       {size.cw > 0 &&
@@ -420,6 +430,11 @@ export function RetouchOverlay(o: OverlayProps) {
               <circle cx={X(l.x)} cy={Y(l.y)} r={R} className="ring" />
               <circle cx={X(l.x)} cy={Y(l.y)} r={R} className="hit" onPointerDown={start({ what: 'center', kind: 'local', i })} />
               {(l.feather ?? 50) > 0 && <circle cx={X(l.x)} cy={Y(l.y)} r={R * (1 - (l.feather ?? 50) / 100)} className="feather" />}
+              {on && (
+                <circle cx={X(l.x) - R * (1 - (l.feather ?? 50) / 100)} cy={Y(l.y)} r={5} className="inner" onPointerDown={start({ what: 'inner', kind: 'local', i })}>
+                  <title>Drag to set where the effect fades out (feather)</title>
+                </circle>
+              )}
               <circle cx={X(l.x)} cy={Y(l.y)} r={on ? 7 : 5} className="pin" onPointerDown={start({ what: 'center', kind: 'local', i })} />
               {on && <circle cx={X(l.x) + R} cy={Y(l.y)} r={6} className="edge" onPointerDown={start({ what: 'edge', kind: 'local', i })} />}
             </g>

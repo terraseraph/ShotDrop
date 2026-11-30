@@ -618,6 +618,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       }
       if (mod || e.altKey) return
       if (e.key === 'y' || e.key === 'Y') return (setSplitOn((v) => !v), stop())
+      if ((e.key === 'm' || e.key === 'M') && k.tool === 'local') return (setBrush((b) => ({ ...b, marks: b.marks === false })), stop())
       if (e.key === 'a' || e.key === 'A') return (aiBar.current?.focus(), stop())
       if (e.key === 'Escape' && k.tool) return (k.setTool(null), stop())
     }
