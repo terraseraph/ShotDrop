@@ -147,19 +147,32 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
 
   // GL context lives as long as the canvas. The canvas unmounts while no shot is selected (e.g. switching days), so a
   // new one needs its own context; the old one would keep drawing to a detached canvas.
+  // If the browser drops the context anyway (too many live contexts, GPU reset), it's rebuilt when restored and the
+  // photo re-uploaded (glGen), instead of the preview staying black.
   const hasShot = !!shot
+  const [glGen, setGlGen] = useState(0)
+  /** The working image currently uploaded to glRef's context. */
+  const glImage = useRef<Working | null>(null)
   useEffect(() => {
-    if (!canvas.current) return
+    const c = canvas.current
+    if (!c) return
     try {
-      glRef.current = new GradeGL(canvas.current)
+      glRef.current = new GradeGL(c)
     } catch (e) {
       setErr((e as Error).message)
     }
+    const lost = (e: Event): void => e.preventDefault() // allow a restore
+    const restored = (): void => setGlGen((g) => g + 1)
+    c.addEventListener('webglcontextlost', lost)
+    c.addEventListener('webglcontextrestored', restored)
     return () => {
+      c.removeEventListener('webglcontextlost', lost)
+      c.removeEventListener('webglcontextrestored', restored)
       glRef.current?.dispose()
       glRef.current = null
+      glImage.current = null
     }
-  }, [hasShot])
+  }, [hasShot, glGen])
 
   useEffect(() => {
     api.aiState().then(setAi).catch(() => undefined)
@@ -197,6 +210,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         const gl = glRef.current
         if (gl) {
           gl.setImage(w)
+          glImage.current = w
           // The "Original" side of the compare slider: the photo as shot (no edits), snapshotted once per photo.
           gl.draw(prepare(NO_EDIT, w.raw ? BASE_RAW : BASE_JPEG))
           setBeforeUrl(gl.canvas.toDataURL('image/jpeg', 0.92))
@@ -213,13 +227,21 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const shown = before ? NO_EDIT : recipe
   const prepared = useMemo(() => prepare(shown, base), [shown, base])
 
+  // A new context (after a remount or a restore) needs the photo uploaded again.
+  useEffect(() => {
+    if (work && glRef.current && glImage.current !== work) {
+      glRef.current.setImage(work)
+      glImage.current = work
+    }
+  }, [work, glGen, hasShot])
+
   // Draw on every change; the histogram follows a frame later so slider drags stay smooth.
   useEffect(() => {
     if (!work || !glRef.current) return
     glRef.current.draw(prepared)
     const t = setTimeout(() => glRef.current && setHist(glRef.current.histogram()), 120)
     return () => clearTimeout(t)
-  }, [prepared, work, maskVer])
+  }, [prepared, work, maskVer, glGen])
 
   // Dodge & burn: rasterise the strokes into the mask texture whenever they change.
   const strokesKey = JSON.stringify(recipe.strokes ?? [])
@@ -235,7 +257,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [strokesKey, work])
+  }, [strokesKey, work, glGen])
 
   // Reads the working image for heal source search.
   const sampler = useMemo(() => (work ? { sample: workingSampler(work), w: work.width, h: work.height } : null), [work])

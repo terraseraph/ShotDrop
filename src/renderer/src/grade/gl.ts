@@ -489,14 +489,17 @@ export class GradeGL {
     return { bins: bins.map((v) => Math.min(100, (v / mx) * 100)), clipped: (clip / n) * 100 }
   }
 
-  /** Frees GPU resources. The context itself is left alone: a canvas hands back the same context on the next
-   *  getContext() call, so losing it here would break a remount (React StrictMode mounts effects twice in dev). */
+  /** Frees GPU resources. A canvas still in the page keeps its context: it hands back the same one on the next
+   *  getContext() call, so losing it would break a remount (React StrictMode mounts effects twice in dev). A canvas
+   *  that's gone (unmounted, or an offscreen one) gives its context back: browsers only allow ~16 live contexts and
+   *  drop the oldest past that, which blanks the preview. */
   dispose(): void {
     this.freeTargets()
     this.gl.deleteTexture(this.img)
     this.gl.deleteTexture(this.tone)
     this.gl.deleteTexture(this.db)
     for (const p of Object.values(this.progs)) this.gl.deleteProgram(p)
+    if (!this.canvas.isConnected) this.gl.getExtension('WEBGL_lose_context')?.loseContext()
   }
 }
 
