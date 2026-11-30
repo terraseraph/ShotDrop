@@ -56,10 +56,10 @@ export function LooksPanel(p: Props) {
 
   const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
-  const colour = byGroup('colour'), bold = byGroup('bold'), soft = byGroup('soft'), mono = byGroup('mono')
+  const colour = byGroup('colour'), bold = byGroup('bold'), mood = byGroup('mood'), soft = byGroup('soft'), mono = byGroup('mono')
   const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id, full: x.full, sub: x.full ? 'The whole edit' : undefined }))
   const tones: Card[] = TONES.map((t) => ({ id: `tone-${t.id}`, name: t.name, recipe: toneRecipe(t), swatch: t.swatch }))
-  const looks = [...ai, ...colour, ...bold, ...soft, ...mono, ...mine]
+  const looks = [...ai, ...colour, ...bold, ...mood, ...soft, ...mono, ...mine]
   const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: c.full ? sanitize({ ...c.recipe, spots: p.recipe.spots, strokes: p.recipe.strokes }) : lookRecipe(c.recipe) }))]
   const key = JSON.stringify(renders.map((r) => [r.id, r.recipe]))
 
@@ -184,6 +184,11 @@ export function LooksPanel(p: Props) {
       <section className="lk-sec">
         <div className="lk-h"><span>Bold &amp; stylised</span><span className="lk-note">neon, cyberpunk, false colour</span></div>
         {grid(bold)}
+      </section>
+
+      <section className="lk-sec">
+        <div className="lk-h"><span>Light &amp; mood</span><span className="lk-note">tone, contrast, tonal focus</span></div>
+        {grid(mood)}
       </section>
 
       <section className="lk-sec">

@@ -11,7 +11,7 @@ import { ChipDial, type DialParam } from './edit/Dial'
 import { Assistant, type AssistantHandle, type Chip, type Turn } from './edit/Assistant'
 import { LooksPanel, type AiLook, type WB } from './edit/LooksPanel'
 import { LOOKS, TONES, type Tone } from '@shared/looks'
-import { EditsPanel } from './edit/EditsPanel'
+import { EditsPanel, SaveKind } from './edit/EditsPanel'
 import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from './edit/Retouch'
 import { Bulk } from './edit/Bulk'
 import './Edit.css'
@@ -98,6 +98,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [beforeUrl, setBeforeUrl] = useState<string | null>(null)
   const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
   const [showHist, setShowHist] = useState(true)
+  /** Top bar "Save preset": the name being typed (null = closed) and whether it keeps the whole edit. */
+  const [presetName, setPresetName] = useState<string | null>(null)
+  const [presetFull, setPresetFull] = useState(true)
   /** Preview shows only what one edit touches (eye in the Edits panel): a mode for the shader, and its label. */
   const [show, setShow] = useState<{ mode: number; hue: number; label: string } | null>(null)
   const [pinOutlines, setPinOutlines] = useState(() => store.get(PIN_KEY, '0') === '1')
@@ -211,6 +214,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setAiLooks([])
     setAiChips([])
     setShow(null)
+    setPresetName(null)
     setPicking(false)
     setSel(null)
     setAdding(null)
@@ -1011,6 +1015,39 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             <button className="ed-mini" onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></svg>
             </button>
+            <div className="ed-save-wrap">
+              <button className={`ed-mini ${presetName !== null ? 'on' : ''}`} onClick={() => setPresetName((n) => (n === null ? '' : null))} disabled={!edited} title="Save this edit as a preset (Looks › My looks)">
+                <Icon name="plus" size={12} /> Save preset
+              </button>
+              <AnimatePresence>
+                {presetName !== null && (
+                  <motion.form
+                    className="ed-save-pop"
+                    initial={{ opacity: 0, y: -4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.12 }}
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      if (presetName.trim()) savePreset(presetName.trim(), presetFull)
+                      setPresetName(null)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        setPresetName(null)
+                      }
+                    }}
+                  >
+                    <SaveKind full={presetFull} onFull={setPresetFull} />
+                    <div className="ed-save-row">
+                      <input autoFocus value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Name this preset" maxLength={40} aria-label="Preset name" />
+                      <button className="tb primary" type="submit" disabled={!presetName.trim()}>Save</button>
+                    </div>
+                  </motion.form>
+                )}
+              </AnimatePresence>
+            </div>
             <button className="ed-mini" onClick={() => update(() => ({}))} disabled={!edited} title="Remove every edit from this photo">Reset all</button>
             {mobile && onClose && <button className="tb primary" onClick={onClose}>Done</button>}
           </div>

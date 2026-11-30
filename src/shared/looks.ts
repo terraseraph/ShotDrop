@@ -3,7 +3,7 @@
 // withLook in grade.ts). Tuned on warm, intimate indoor portraits.
 import type { Recipe } from './grade'
 
-export interface Look { id: string; name: string; description: string; recipe: Recipe; group: 'colour' | 'bold' | 'soft' | 'mono' }
+export interface Look { id: string; name: string; description: string; recipe: Recipe; group: 'colour' | 'bold' | 'mood' | 'soft' | 'mono' }
 
 export const LOOKS: Look[] = [
   { id: 'natural', group: 'soft', name: 'Natural', description: 'Just your corrections, no style', recipe: {} },
@@ -255,6 +255,63 @@ export const LOOKS: Look[] = [
       grade: { shadows: { hue: 215, sat: 35 }, highlights: { hue: 190, sat: 20 } }
     }
   },
+  // ---- light & mood: tonal looks (contrast, curves, Tonal focus, glow) more than colour
+  {
+    id: 'low-key',
+    group: 'mood',
+    name: 'Low Key',
+    description: 'Lit skin glows, the rest sinks into shadow',
+    recipe: {
+      contrast: 20, shadows: -25, blacks: -20, highlights: -5, clarity: 8, vibrance: 10,
+      focus: { range: 'highlights', darken: 65, desat: 55 },
+      vignette: { amount: -25, midpoint: 45, feather: 65 }
+    }
+  },
+  {
+    id: 'spotlight',
+    group: 'mood',
+    name: 'Spotlight',
+    description: 'Only the light keeps its colour',
+    recipe: {
+      contrast: 15, shadows: -15, blacks: -10, glow: 15,
+      focus: { range: 'highlights', darken: 85, desat: 100 },
+      vignette: { amount: -20, midpoint: 50, feather: 70 }
+    }
+  },
+  {
+    id: 'high-key',
+    group: 'mood',
+    name: 'High Key',
+    description: 'Bright, airy, soft shadows',
+    recipe: { contrast: -15, highlights: -10, shadows: 35, whites: 15, blacks: 20, clarity: -10, vibrance: 8, curve: [[0, 0.08], [0.5, 0.58], [1, 1]] }
+  },
+  {
+    id: 'chiaroscuro',
+    group: 'mood',
+    name: 'Chiaroscuro',
+    description: 'Painterly light against deep dark',
+    recipe: {
+      contrast: 35, highlights: -20, shadows: -30, blacks: -30, whites: 10, clarity: 15, saturation: -10,
+      curve: [[0, 0], [0.25, 0.16], [0.6, 0.66], [1, 1]],
+      grade: { shadows: { hue: 30, sat: 12 }, highlights: { hue: 40, sat: 10 } },
+      vignette: { amount: -35, midpoint: 40, feather: 60 }
+    }
+  },
+  {
+    id: 'shadow-play',
+    group: 'mood',
+    name: 'Shadow Play',
+    description: 'Rich shadows, tamed bright spots',
+    recipe: { contrast: 10, highlights: -45, whites: -20, shadows: 10, blacks: -15, clarity: 10, grade: { shadows: { hue: 220, sat: 10 } } }
+  },
+  {
+    id: 'silver-glow',
+    group: 'mood',
+    name: 'Silver Glow',
+    description: 'Muted colour, soft luminous highlights',
+    recipe: { contrast: 5, highlights: -10, saturation: -45, vibrance: -10, glow: 35, clarity: -15, curve: [[0, 0.06], [1, 0.97]], grade: { highlights: { hue: 210, sat: 8 } } }
+  },
+
   // ---- soft and film
   {
     id: 'warm-glow',

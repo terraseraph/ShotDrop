@@ -278,3 +278,11 @@
 .save-kind .seg > button.on { background: var(--panel-3); color: #fff; }
 .save-kind-note { font-size: 11px; color: var(--faint); }
 .lk-full { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, 0.6); color: var(--accent); font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; }
+
+/* Top bar: Save preset */
+.ed-save-wrap { position: relative; }
+.ed-mini.on { color: var(--accent); }
+.ed-save-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: 300px; display: grid; gap: 8px; padding: 10px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-2); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45); }
+.ed-save-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
+.ed-save-row input { height: 28px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); color: var(--text); padding: 0 8px; font: inherit; font-size: 12px; min-width: 0; }
+.ed-save-row input:focus { outline: none; border-color: var(--accent-line); }
