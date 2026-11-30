@@ -84,6 +84,22 @@ export class AiGrader {
     return { recipe: sanitize(r.json), model: r.model }
   }
 
+  /**
+   * Conversation turn: the photographer says what to change; the model returns the COMPLETE updated recipe (global
+   * grade and local tools), changing only what the request needs. Sees the current render with grid and tools outlined.
+   */
+  async refine(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; history: string[]; source: 'raw' | 'jpeg' }): Promise<{ recipe: Recipe; model: string }> {
+    const text = [
+      this.context(o),
+      `Mood to keep: ${o.look}`,
+      o.history.length ? `Earlier requests in this conversation (already applied): ${o.history.map((h) => `"${h}"`).join('; ')}` : '',
+      `The photographer now asks: ${o.note}`,
+      'The image above has the current recipe applied, with a coordinate grid and the local tools outlined and numbered (L = radial, S = spot, D/B = dodge/burn).'
+    ].filter(Boolean).join('\n')
+    const r = await this.ask(o.modelId, REFINE_SYSTEM, text, o.jpeg, 3500)
+    return { recipe: sanitize(r.json), model: r.model }
+  }
+
   /** A handful of distinct, named looks that would suit this photo (shown as a gallery). */
   async looks(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; source: 'raw' | 'jpeg' }): Promise<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }> {
     const text = this.context(o) + '\n(The image above already has the current recipe applied.)'
@@ -189,3 +205,15 @@ Tools (all optional; return only what helps, an empty object is fine):
 - "sharpen": 0..100, "clarity": -100..100 (whole photo)
 Keep it subtle and natural. Never place spots on eyes, lips or hair edges. Reply with JSON only:
 {"vignette": {...}, "local": [...], "spots": [...], "strokes": [...], "sharpen": 0, "done": false, "reason": "one or two plain sentences for a beginner"}`
+
+const REFINE_SYSTEM = `You are editing a photo together with a photographer who doesn't know how to edit. They tell you what to change in plain words; you return the COMPLETE updated recipe. Start from the current recipe, change only what the request needs, and keep every other value exactly as it is (copy it through), including all local tools you aren't asked to change.
+Recipe fields (omit a field to remove it):
+- exposure (EV -4..4), temp (-100 cool..100 warm), tint (-100 green..100 magenta), contrast, highlights, shadows, whites, blacks, vibrance, saturation (-100..100)
+- hsl: per band (${HSL_BANDS.join(', ')}) {"h","s","l"} -100..100
+- grade: {"shadows"|"midtones"|"highlights": {"hue": 0-360, "sat": 0-100}, "balance": -100..100}
+- sharpen (0..100), clarity (-100..100, negative softens skin), vignette {"amount": -100..100, "midpoint": 0..100, "feather": 0..100}
+- local: radial adjustments [{"x","y" centre 0..1, "r" radius 0.02..1 of the long edge, "feather" 0..100, "invert": true for outside, "exposure" -3..3, "temp", "tint", "saturation", "clarity" (-100..100), "blur" 0..100, "hue" 0-360 + "colour" 0..100 (colour wash), "label"}]
+- spots: [{"x","y","r" 0.004..0.05, "mode": "fill" for flat areas | "heal" for textured}] (positions snap onto the nearest mark)
+- strokes: dodge (+) / burn (-) brush strokes [{"pts": [[x,y],...], "r" 0.005..0.1, "amount" -60..60, "soft" 0..100}]
+Positions use the grid: x 0 left .. 1 right, y 0 top .. 1 bottom. Keep it natural and flattering; small requests deserve small changes.
+Reply with JSON only: the full recipe object plus "reason": one short sentence saying what you changed.`

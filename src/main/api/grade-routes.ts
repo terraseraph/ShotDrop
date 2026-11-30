@@ -93,6 +93,16 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
     }
   })
 
+  /** AI conversation turn: change the current edit as asked. */
+  app.post('/api/shots/:id/grade/ai-refine', { schema: { body: { type: 'object', required: ['note'], properties: { model: { type: 'string' }, note: { type: 'string', minLength: 1, maxLength: 600 }, look: { type: 'string', maxLength: 600 }, history: { type: 'array', items: { type: 'string', maxLength: 600 }, maxItems: 12 } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return await core.grade.aiRefine(id(req), req.body as { model?: string; note: string; look?: string; history?: string[] })
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+
   // ---- bulk: apply an edit to many photos, export many ----
   const ids = { type: 'array', items: { type: 'integer' }, maxItems: 2000 }
   app.post('/api/grade/apply', { schema: { body: { type: 'object', required: ['from', 'ids'], properties: { from: { type: 'integer' }, ids, mode: { enum: ['match', 'look'] } } } } }, async (req, reply) => {

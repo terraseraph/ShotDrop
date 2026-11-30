@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Shot } from '@shared/types'
-import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, prepare, sanitize, withLook, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
-import { api, desktop, isRemote, type AiState, type Preset } from '../api'
+import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, lookOf, prepare, sanitize, scaleLook, withLook, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
+import { api, desktop, type AiState, type Preset } from '../api'
 import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from '../grade/gl'
 import { Icon } from './Icon'
 import { Slider } from './edit/Slider'
+import { ChipDial, type DialParam } from './edit/Dial'
+import { Assistant, type Turn } from './edit/Assistant'
 import { LooksPanel, type AiLook, type WB } from './edit/LooksPanel'
 import { TONES, type Tone } from '@shared/looks'
 import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from './edit/Retouch'
 import { Bulk } from './edit/Bulk'
 import './Edit.css'
+import './edit/Editor.css'
 
 interface Props {
   shot: Shot | null
   toast: (text: string, tone?: 'error' | 'info') => void
   onEdited: (id: number, edited: boolean) => void
-  /** Phone layout: photo on top, controls below, a Done button back to the loupe. */
+  /** Phone layout: photo on top, a sheet over its lower part, the tool dock at the bottom. */
   mobile?: boolean
   onClose?: () => void
   /** The photos of this shot's session, for batch apply / export. */
@@ -26,7 +29,10 @@ interface Props {
 const LOOK_KEY = 'shotdrop.edit.look'
 const MODEL_KEY = 'shotdrop.edit.model'
 const CONSENT_KEY = 'shotdrop.edit.aiConsent'
-const OPEN_KEY = 'shotdrop.edit.sections'
+const TOOL_KEY = 'shotdrop.edit.tool'
+const VIEW_KEY = 'shotdrop.edit.view'
+const AI_OPEN_KEY = 'shotdrop.edit.aiOpen'
+const CLIP_KEY = 'shotdrop.edit.clipboard'
 const NO_EDIT: Recipe = {}
 const DEFAULT_LOOK = 'Boudoir: warm, flattering skin tones, soft contrast, gentle highlights.'
 
@@ -47,80 +53,102 @@ const store = {
   }
 }
 
-type Section = 'light' | 'colour' | 'detail' | 'effects' | 'local' | 'mixer' | 'grade'
-type Tab = 'looks' | 'edit'
-const TAB_KEY = 'shotdrop.edit.tab'
+type Tool = 'looks' | 'light' | 'colour' | 'detail' | 'local' | 'export'
+const TOOLS: { id: Tool; label: string; icon: string }[] = [
+  { id: 'looks', label: 'Looks', icon: 'M4 6h11v11H4zM9 3h11v11' },
+  { id: 'light', label: 'Light', icon: 'M12 4v2M12 18v2M4 12h2M18 12h2M6.3 6.3l1.4 1.4M16.3 16.3l1.4 1.4M6.3 17.7l1.4-1.4M16.3 7.7l1.4-1.4M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z' },
+  { id: 'colour', label: 'Colour', icon: 'M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11Z' },
+  { id: 'detail', label: 'Detail', icon: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4' },
+  { id: 'local', label: 'Local', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z' },
+  { id: 'export', label: 'Export', icon: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6' }
+]
+const TITLES: Record<Tool, string> = { looks: 'Looks', light: 'Light', colour: 'Colour', detail: 'Detail & effects', local: 'Local adjustments', export: 'Export' }
 
-/** Edit mode: live GPU grade of a linear working image, with auto / AI grades and full-size export. */
+const pm = (v: number): string => `${v > 0 ? '+' : ''}${v.toFixed(2)}`
+const TEMP_TRACK = 'linear-gradient(90deg,#4a7fd4,#d8d8d8,#e3b23c)'
+const TINT_TRACK = 'linear-gradient(90deg,#4caf6a,#d8d8d8,#c255c9)'
+
+/**
+ * Edit mode. The photo fills the stage; a dock (left rail on desktop, bottom bar on phones) opens one tool sheet at a
+ * time; the AI assistant is a separate panel over the photo that stays open alongside any sheet. Live GPU preview of a
+ * linear working image; every change autosaves and can be undone.
+ */
 export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionShots = [] }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const glRef = useRef<GradeGL | null>(null)
+  const stage = useRef<HTMLDivElement>(null)
   const [work, setWork] = useState<Working | null>(null)
   const [loading, setLoading] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [recipe, setRecipe] = useState<Recipe>({})
+  const recipeRef = useRef<Recipe>({})
+  recipeRef.current = recipe
   const [meta, setMeta] = useState<RecipeMeta | null>(null)
   const [before, setBefore] = useState(false)
-  // Compare slider: original (left) vs edited (right), like the Compare screen's before/after.
   const [splitOn, setSplitOn] = useState(false)
   const [split, setSplit] = useState(50)
   const [dragging, setDragging] = useState(false)
   const [beforeUrl, setBeforeUrl] = useState<string | null>(null)
-  const stage = useRef<HTMLDivElement>(null)
-  const splitAt = (e: React.PointerEvent): number => {
-    const r = stage.current!.getBoundingClientRect()
-    return Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100))
-  }
-  const splitDown = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (e.button !== 0) return
-    e.currentTarget.setPointerCapture(e.pointerId)
-    setDragging(true)
-    setSplit(splitAt(e))
-  }
-  const splitMove = (e: React.PointerEvent): void => {
-    if (dragging) setSplit(splitAt(e))
-  }
-  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | 'retouch' | null>(null)
-  const [tab, setTabState] = useState<Tab>(() => (store.get(TAB_KEY, 'edit') === 'looks' ? 'looks' : 'edit'))
+  const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
+  const [showHist, setShowHist] = useState(true)
+  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | null>(null)
+  const [tool, setToolState] = useState<Tool | null>(() => {
+    const t = store.get(TOOL_KEY, 'light')
+    return (TOOLS.some((x) => x.id === t) ? t : null) as Tool | null
+  })
+  const [view, setViewState] = useState<'dial' | 'sliders'>(() => (store.get(VIEW_KEY, 'dial') === 'sliders' ? 'sliders' : 'dial'))
+  const [dialSel, setDialSel] = useState<Record<string, string>>({ light: 'exposure', colour: 'temp', detail: 'sharpen' })
+  const [aiOpen, setAiOpenState] = useState(() => store.get(AI_OPEN_KEY, '1') === '1')
+  const [turns, setTurns] = useState<(Turn & { before: Recipe })[]>([])
   const [applied, setApplied] = useState<string | null>(null)
+  const [lookRec, setLookRec] = useState<Recipe>({})
+  const [strength, setStrength] = useState(100)
   // White balance bookkeeping for looks: the photo's corrected WB, the applied look's shift, and the colour (tone) shift.
   const [wb, setWb] = useState<WB>({ temp: 0, tint: 0 })
   const [lookShift, setLookShift] = useState<WB>({ temp: 0, tint: 0 })
   const [tone, setTone] = useState<Tone>(TONES[0])
-  const resetLook = (r: Recipe): void => {
-    setWb({ temp: r.temp ?? 0, tint: r.tint ?? 0 })
-    setLookShift({ temp: 0, tint: 0 })
-    setTone(TONES[0])
-    setApplied(null)
-  }
   const [presets, setPresets] = useState<Preset[]>([])
   const [aiLooks, setAiLooks] = useState<AiLook[]>([])
   const [sel, setSel] = useState<Sel>(null)
   const [adding, setAdding] = useState<Adding>(null)
   const [brush, setBrush] = useState<Brush>({ size: 3, strength: 30, soft: 60 })
   const [maskVer, setMaskVer] = useState(0)
-  const setTab = (t: Tab): void => {
-    setTabState(t)
-    store.set(TAB_KEY, t)
-    setAdding(null)
-  }
-  const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
   const [ai, setAi] = useState<AiState | null>(null)
   const [model, setModel] = useState(() => store.get(MODEL_KEY, ''))
   const [look, setLook] = useState(() => store.get(LOOK_KEY, DEFAULT_LOOK))
   const [consent, setConsent] = useState<null | { provider: string; resolve: (ok: boolean) => void }>(null)
   const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg')
-  const [open, setOpen] = useState<Record<Section, boolean>>(() => {
-    try {
-      return { light: true, colour: true, detail: false, effects: false, local: true, mixer: false, grade: false, ...JSON.parse(store.get(OPEN_KEY, '{}')) }
-    } catch {
-      return { light: true, colour: true, detail: false, effects: false, local: true, mixer: false, grade: false }
-    }
-  })
   const shotId = shot?.id ?? null
   const idRef = useRef(shotId)
   idRef.current = shotId
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  // Undo / redo: recipes as saved. `saved` is what the server has; edits since then are "pending".
+  const saved = useRef<Recipe>({})
+  const undoStack = useRef<Recipe[]>([])
+  const redoStack = useRef<Recipe[]>([])
+  const [, bumpHistory] = useState(0)
+
+  const setTool = (t: Tool | null): void => {
+    setToolState(t)
+    store.set(TOOL_KEY, t ?? '')
+    if (t !== 'local') setAdding(null)
+  }
+  const setView = (v: 'dial' | 'sliders'): void => {
+    setViewState(v)
+    store.set(VIEW_KEY, v)
+  }
+  const setAiOpen = (o: boolean): void => {
+    setAiOpenState(o)
+    store.set(AI_OPEN_KEY, o ? '1' : '0')
+  }
+  const resetLook = (r: Recipe): void => {
+    setWb({ temp: r.temp ?? 0, tint: r.tint ?? 0 })
+    setLookShift({ temp: 0, tint: 0 })
+    setTone(TONES[0])
+    setApplied(null)
+    setLookRec({})
+    setStrength(100)
+  }
 
   // GL context lives as long as the view.
   useEffect(() => {
@@ -149,11 +177,15 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setHist(null)
     setRecipe({})
     setMeta(null)
-    setApplied(null)
     setAiLooks([])
     setSel(null)
     setAdding(null)
     setBeforeUrl(null)
+    setTurns([])
+    resetLook({})
+    saved.current = {}
+    undoStack.current = []
+    redoStack.current = []
     if (shotId === null) return
     const ctl = new AbortController()
     const raw = !!shot?.files.some((f) => f.kind === 'raw')
@@ -162,6 +194,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       .then(([w, g]) => {
         if (ctl.signal.aborted) return
         setRecipe(g.recipe)
+        saved.current = g.recipe
         setMeta(g.meta)
         resetLook(g.recipe)
         const gl = glRef.current
@@ -210,12 +243,22 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   // Reads the working image for heal source search.
   const sampler = useMemo(() => (work ? { sample: workingSampler(work), w: work.width, h: work.height } : null), [work])
 
+  // ---- saving and history
+  const same = (a: Recipe, b: Recipe): boolean => JSON.stringify(a) === JSON.stringify(b)
+  const record = (prev: Recipe): void => {
+    undoStack.current.push(prev)
+    if (undoStack.current.length > 100) undoStack.current.shift()
+    redoStack.current = []
+    bumpHistory((n) => n + 1)
+  }
   const persist = useCallback(
     (rc: Recipe) => {
       if (shotId === null) return
       clearTimeout(saveTimer.current)
       const id = shotId
       saveTimer.current = setTimeout(() => {
+        if (!same(rc, saved.current)) record(saved.current)
+        saved.current = rc
         api
           .saveGrade(id, rc)
           .then((g) => {
@@ -225,9 +268,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           .catch((e) => toast(`Couldn't save the edit: ${(e as Error).message}`, 'error'))
       }, 350)
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [shotId, onEdited, toast]
   )
-
   const update = useCallback(
     (fn: (r: Recipe) => Recipe) => {
       setRecipe((r) => {
@@ -238,6 +281,47 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     },
     [persist]
   )
+  /** A recipe the server already saved (AI, Auto): one undo step. */
+  const takeSaved = (rc: Recipe, m: RecipeMeta | null): void => {
+    clearTimeout(saveTimer.current)
+    if (!same(rc, saved.current)) record(saved.current)
+    saved.current = rc
+    setRecipe(rc)
+    setMeta(m)
+    setSel(null)
+    if (shotId !== null) onEdited(shotId, true)
+  }
+  /** Jump to a recipe (undo / redo / undo an AI turn) and save it now. */
+  const jumpTo = (rc: Recipe): void => {
+    if (shotId === null) return
+    clearTimeout(saveTimer.current)
+    saved.current = rc
+    setRecipe(rc)
+    setSel(null)
+    setApplied(null)
+    const id = shotId
+    api.saveGrade(id, rc).then((g) => idRef.current === id && setMeta(g.meta)).catch((e) => toast((e as Error).message, 'error'))
+  }
+  const undo = (): void => {
+    const cur = recipeRef.current
+    // An edit still waiting to save is the first thing to undo.
+    const target = !same(cur, saved.current) ? saved.current : undoStack.current.pop()
+    if (!target) return
+    redoStack.current.push(cur)
+    bumpHistory((n) => n + 1)
+    jumpTo(target)
+  }
+  const redo = (): void => {
+    const target = redoStack.current.pop()
+    if (!target) return
+    undoStack.current.push(recipeRef.current)
+    bumpHistory((n) => n + 1)
+    jumpTo(target)
+  }
+  const canUndo = undoStack.current.length > 0 || !same(recipe, saved.current)
+  const canRedo = redoStack.current.length > 0
+
+  // ---- slider helpers
   const setNum = (k: keyof Recipe, v: number): void => {
     // Moving Temp or Tint by hand redefines the corrected white balance under any look or colour shift.
     if (k === 'temp') setWb((w) => ({ ...w, temp: v - lookShift.temp - tone.temp }))
@@ -247,99 +331,160 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const setHsl = (b: HslBand, ch: 'h' | 's' | 'l', v: number): void => update((r) => ({ ...r, hsl: { ...r.hsl, [b]: { ...r.hsl?.[b], [ch]: v } } }))
   const setWheel = (w: 'shadows' | 'midtones' | 'highlights', p: Partial<Wheel>): void =>
     update((r) => ({ ...r, grade: { ...r.grade, [w]: { hue: 30, sat: 0, ...r.grade?.[w], ...p } } }))
-
-  // Hold \ to see the photo as shot.
-  useEffect(() => {
-    const down = (e: KeyboardEvent): void => {
-      if (e.key === '\\' && !(e.target as HTMLElement).closest('input, textarea, select')) setBefore(true)
-    }
-    const up = (e: KeyboardEvent): void => {
-      if (e.key === '\\') setBefore(false)
-    }
-    const yKey = (e: KeyboardEvent): void => {
-      if ((e.target as HTMLElement).closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return
-      if (e.key === 'y' || e.key === 'Y') {
-        setSplitOn((v) => !v)
-        e.preventDefault()
-      }
-    }
-    window.addEventListener('keydown', yKey)
-    window.addEventListener('keydown', down)
-    window.addEventListener('keyup', up)
-    return () => {
-      window.removeEventListener('keydown', down)
-      window.removeEventListener('keyup', up)
-      window.removeEventListener('keydown', yKey)
-    }
-  }, [])
-
-  const askConsent = (provider: string): Promise<boolean> => {
-    const ok = store.get(CONSENT_KEY, '').split(',').includes(provider)
-    if (ok) return Promise.resolve(true)
-    return new Promise((resolve) => setConsent({ provider, resolve }))
+  const setVignette = (p: Partial<{ amount: number; midpoint: number; feather: number }>): void =>
+    update((r) => ({ ...r, vignette: { amount: r.vignette?.amount ?? 0, midpoint: r.vignette?.midpoint ?? 50, feather: r.vignette?.feather ?? 50, ...p } }))
+  const num = (k: keyof Recipe, label: string, min = -100, max = 100, extra: Partial<DialParam> = {}): DialParam => ({
+    key: k,
+    label,
+    value: (recipe[k] as number | undefined) ?? 0,
+    min,
+    max,
+    onChange: (v) => setNum(k, v),
+    ...extra
+  })
+  const params: Record<'light' | 'colour' | 'detail', DialParam[]> = {
+    light: [
+      num('exposure', 'Exposure', -4, 4, { step: 0.05, fmt: pm }),
+      num('contrast', 'Contrast'),
+      num('highlights', 'Highlights'),
+      num('shadows', 'Shadows'),
+      num('whites', 'Whites'),
+      num('blacks', 'Blacks')
+    ],
+    colour: [num('temp', 'Temp', -100, 100, { track: TEMP_TRACK }), num('tint', 'Tint', -100, 100, { track: TINT_TRACK }), num('vibrance', 'Vibrance'), num('saturation', 'Saturation')],
+    detail: [
+      num('sharpen', 'Sharpen', 0, 100),
+      num('clarity', 'Clarity'),
+      { key: 'vignette', label: 'Vignette', value: recipe.vignette?.amount ?? 0, min: -100, max: 100, onChange: (v) => setVignette({ amount: v }) },
+      { key: 'midpoint', label: 'Midpoint', value: recipe.vignette?.midpoint ?? 50, min: 0, max: 100, reset: 50, onChange: (v) => setVignette({ midpoint: v }) },
+      { key: 'feather', label: 'Feather', value: recipe.vignette?.feather ?? 50, min: 0, max: 100, reset: 50, onChange: (v) => setVignette({ feather: v }) }
+    ]
   }
 
-  /** Runs an AI request after the provider consent check; `apply` takes the result if still on the same shot. */
-  const withAi = async <T,>(kind: 'ai' | 'looks' | 'retouch', call: (model: string) => Promise<T>, apply: (r: T) => void): Promise<void> => {
-    if (shotId === null || !ai) return
-    const m = ai.models.find((x) => x.id === model) ?? ai.models[0]
-    if (!m) return
-    if (!(await askConsent(m.provider))) return
-    const id = shotId
-    setBusy(kind)
-    try {
-      const r = await call(m.id)
-      if (idRef.current === id) apply(r)
-    } catch (e) {
-      toast((e as Error).message, 'error')
-    } finally {
-      setBusy(null)
-    }
+  // "N changed" per tool, and what a section's Reset clears.
+  const changed: Record<Tool, number> = {
+    looks: (applied && applied !== 'natural' ? 1 : 0) + (tone.id !== TONES[0].id ? 1 : 0),
+    light: params.light.filter((x) => x.value !== (x.reset ?? 0)).length,
+    colour: params.colour.filter((x) => x.value !== 0).length + Object.keys(recipe.hsl ?? {}).length + Object.keys(recipe.grade ?? {}).length,
+    detail: (recipe.sharpen ? 1 : 0) + (recipe.clarity ? 1 : 0) + (recipe.vignette?.amount ? 1 : 0),
+    local: (recipe.local?.length ?? 0) + (recipe.spots?.length ?? 0) + (recipe.strokes?.length ?? 0),
+    export: 0
   }
-
-  const runLooks = (): Promise<void> => withAi('looks', (m) => api.aiLooks(shotId!, { model: m }), (r) => setAiLooks(r.looks))
-
-
-  /** AI edit: grade and retouch in one go (with review passes). Its white balance becomes the corrected one. */
-  const runAiEdit = (note: string, passes: number): Promise<void> =>
-    withAi('ai', (m) => api.aiEdit(shotId!, { model: m, note, look, passes }), (g) => {
-      clearTimeout(saveTimer.current)
-      resetLook(g.recipe)
-      setRecipe(g.recipe)
-      setMeta(g.meta)
-      setSel(null)
-      onEdited(shotId!, true)
+  const resetTool = (t: Tool): void => {
+    if (t === 'looks') {
+      applyTone(TONES[0], true)
+      if (applied) applyLook(applied, lookRec)
+      return
+    }
+    update((r) => {
+      const n = { ...r }
+      if (t === 'light') for (const k of ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'] as const) delete n[k]
+      if (t === 'colour') for (const k of ['temp', 'tint', 'vibrance', 'saturation', 'hsl', 'grade'] as const) delete n[k]
+      if (t === 'detail') for (const k of ['sharpen', 'clarity', 'vignette'] as const) delete n[k]
+      if (t === 'local') for (const k of ['local', 'spots', 'strokes'] as const) delete n[k]
+      return n
     })
-
-  /** Clicking a look applies it; clicking the applied look again takes it off (back to Natural, keeping the colour). */
-  const applyLook = (id: string, look: Recipe): void => {
-    const off = applied === id
-    const next = off ? {} : look
-    setApplied(off ? null : id)
-    setLookShift({ temp: next.temp ?? 0, tint: next.tint ?? 0 })
-    update((r) => withLook(r, { ...next, temp: (next.temp ?? 0) + tone.temp, tint: (next.tint ?? 0) + tone.tint }, wb))
+    if (t === 'colour') resetLook({})
+    if (t === 'local') setSel(null)
   }
 
+  // ---- looks
+  const lookWith = (l: Recipe, k: number, t: Tone): Recipe => {
+    const s = scaleLook(l, k)
+    return { ...s, temp: (s.temp ?? 0) + t.temp, tint: (s.tint ?? 0) + t.tint }
+  }
+  /** Clicking a look applies it; clicking the applied look again takes it off (back to Natural, keeping the colour). */
+  const applyLook = (id: string, l: Recipe): void => {
+    const off = applied === id
+    const next = off ? {} : l
+    setApplied(off ? null : id)
+    setLookRec(next)
+    setStrength(100)
+    setLookShift({ temp: next.temp ?? 0, tint: next.tint ?? 0 })
+    update((r) => withLook(r, lookWith(next, 1, tone), wb))
+  }
+  const applyStrength = (v: number): void => {
+    setStrength(v)
+    const s = scaleLook(lookRec, v / 100)
+    setLookShift({ temp: s.temp ?? 0, tint: s.tint ?? 0 })
+    update((r) => withLook(r, lookWith(lookRec, v / 100, tone), wb))
+  }
   /** Same for colour: clicking the chosen colour again goes back to the corrected white balance. */
-  const applyTone = (t: Tone): void => {
-    const next = tone.id === t.id ? TONES[0] : t
+  const applyTone = (t: Tone, force = false): void => {
+    const next = !force && tone.id === t.id ? TONES[0] : t
     setTone(next)
     update((r) => ({ ...r, temp: wb.temp + lookShift.temp + next.temp, tint: wb.tint + lookShift.tint + next.tint }))
   }
 
-
+  // ---- AI
+  const askConsent = (provider: string): Promise<boolean> => {
+    if (store.get(CONSENT_KEY, '').split(',').includes(provider)) return Promise.resolve(true)
+    return new Promise((resolve) => setConsent({ provider, resolve }))
+  }
+  const pickModel = async (): Promise<string | null> => {
+    const m = ai?.models.find((x) => x.id === model) ?? ai?.models[0]
+    if (!m || !(await askConsent(m.provider))) return null
+    return m.id
+  }
+  const nextTurn = useRef(1)
+  const ask = async (text: string, full: boolean, passes: number): Promise<void> => {
+    if (shotId === null) return
+    const m = await pickModel()
+    if (!m) return
+    const id = shotId, turnId = nextTurn.current++
+    const beforeRc = recipeRef.current
+    // Save what's on screen first so the AI starts from it.
+    clearTimeout(saveTimer.current)
+    await api.saveGrade(id, beforeRc).catch(() => undefined)
+    setTurns((t) => [...t, { id: turnId, ask: full ? 'Make it look great' : text, before: beforeRc }])
+    setBusy('ai')
+    try {
+      const history = turns.filter((t) => !t.undone && t.reply).map((t) => t.ask)
+      const g = full ? await api.aiEdit(id, { model: m, note: text === 'Make it look great' ? '' : text, look, passes }) : await api.aiRefine(id, { model: m, note: text, look, history })
+      if (idRef.current !== id) return
+      if (full) resetLook(g.recipe)
+      takeSaved(g.recipe, g.meta)
+      setTurns((t) => t.map((x) => (x.id === turnId ? { ...x, reply: g.recipe.reason || 'Done.' } : x)))
+    } catch (e) {
+      setTurns((t) => t.map((x) => (x.id === turnId ? { ...x, error: (e as Error).message } : x)))
+    } finally {
+      setBusy(null)
+    }
+  }
+  const undoTurn = (turnId: number): void => {
+    const t = turns.find((x) => x.id === turnId)
+    if (!t) return
+    record(recipeRef.current)
+    jumpTo(t.before)
+    // Undoing a turn also undoes the ones after it (they built on it).
+    setTurns((all) => all.map((x) => (x.id >= turnId ? { ...x, undone: true } : x)))
+  }
   const runAuto = async (): Promise<void> => {
     if (shotId === null) return
-    const id = shotId
+    const id = shotId, turnId = nextTurn.current++
+    setTurns((t) => [...t, { id: turnId, ask: 'Auto fix', before: recipeRef.current }])
     setBusy('auto')
     try {
       const g = await api.autoGrade(id)
       if (idRef.current !== id) return
-      clearTimeout(saveTimer.current)
       resetLook(g.recipe)
-      setRecipe(g.recipe)
-      setMeta(g.meta)
-      onEdited(id, true)
+      takeSaved(g.recipe, g.meta)
+      setTurns((t) => t.map((x) => (x.id === turnId ? { ...x, reply: g.recipe.reason || 'Done.' } : x)))
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+  const runLooks = async (): Promise<void> => {
+    if (shotId === null) return
+    const m = await pickModel()
+    if (!m) return
+    const id = shotId
+    setBusy('looks')
+    try {
+      const r = await api.aiLooks(id, { model: m })
+      if (idRef.current === id) setAiLooks(r.looks)
     } catch (e) {
       toast((e as Error).message, 'error')
     } finally {
@@ -347,14 +492,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     }
   }
 
-  const reset = (): void => {
-    setRecipe({})
-    persist({})
-    resetLook({})
-    setSel(null)
-  }
-
-  /** Export: full size into <session>/Edited, tracked with the shot and synced to its destinations. */
+  // ---- export, save as, copy / paste
   const runExport = async (): Promise<void> => {
     if (shotId === null) return
     setBusy('export')
@@ -369,9 +507,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       setBusy(null)
     }
   }
-
-  /** Save as: pick where this one copy goes. Desktop app: native Save dialog. Browsers and phones: a download
-   *  (phones get the share sheet when they support sharing files, so it can go straight to Photos). */
+  /** Save as: desktop app gets the native Save dialog; browsers download (phones get the share sheet if they can). */
   const runSaveAs = async (): Promise<void> => {
     if (shotId === null || !shot) return
     const name = `${shot.name}_edit.${format === 'tiff' ? 'tif' : 'jpg'}`
@@ -405,7 +541,6 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
         return
       }
-      // The server renders full size first, so the download starts after a few seconds.
       Object.assign(document.createElement('a'), { href: url, download: name }).click()
       toast(`Preparing ${name}…`)
     } catch (e) {
@@ -414,29 +549,261 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       setBusy(null)
     }
   }
+  const copySettings = (): void => {
+    const r = recipeRef.current
+    store.set(CLIP_KEY, JSON.stringify({ ...lookOf(r), exposure: r.exposure, temp: r.temp, tint: r.tint }))
+    toast('Copied this edit (not its retouching)')
+  }
+  const pasteSettings = (): void => {
+    let clip: Recipe | null = null
+    try {
+      clip = JSON.parse(store.get(CLIP_KEY, 'null')) as Recipe | null
+    } catch {
+      clip = null
+    }
+    if (!clip) return toast('Nothing copied yet', 'error')
+    update((r) => ({ ...clip, local: r.local, spots: r.spots, strokes: r.strokes }))
+    resetLook(clip)
+    toast('Pasted the copied edit')
+  }
 
-  const toggle = (s: Section): void =>
-    setOpen((o) => {
-      const n = { ...o, [s]: !o[s] }
-      store.set(OPEN_KEY, JSON.stringify(n))
-      return n
-    })
+  // ---- keyboard: \ hold to compare, Y split, Alt+1..6 tools, Ctrl+Z / Ctrl+Shift+Z, Ctrl+Shift+C / V, A assistant, Esc
+  const keyRef = useRef({ undo, redo, copySettings, pasteSettings, setTool, tool, aiOpen, setAiOpen })
+  keyRef.current = { undo, redo, copySettings, pasteSettings, setTool, tool, aiOpen, setAiOpen }
+  useEffect(() => {
+    const typing = (e: KeyboardEvent): boolean => !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select')
+    const down = (e: KeyboardEvent): void => {
+      const k = keyRef.current
+      if (e.key === '\\' && !typing(e)) return setBefore(true)
+      if (typing(e)) return
+      const mod = e.ctrlKey || e.metaKey
+      const stop = (): void => {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+      }
+      if (mod && !e.shiftKey && e.key.toLowerCase() === 'z') return (k.undo(), stop())
+      if (mod && ((e.shiftKey && e.key.toLowerCase() === 'z') || e.key.toLowerCase() === 'y')) return (k.redo(), stop())
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'c') return (k.copySettings(), stop())
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'v') return (k.pasteSettings(), stop())
+      if (e.altKey && /^Digit[1-6]$/.test(e.code)) {
+        const t = TOOLS[Number(e.code.slice(5)) - 1].id
+        k.setTool(k.tool === t ? null : t)
+        return stop()
+      }
+      if (mod || e.altKey) return
+      if (e.key === 'y' || e.key === 'Y') return (setSplitOn((v) => !v), stop())
+      if (e.key === 'a' || e.key === 'A') return (k.setAiOpen(!k.aiOpen), stop())
+      if (e.key === 'Escape' && k.tool) return (k.setTool(null), stop())
+    }
+    const up = (e: KeyboardEvent): void => {
+      if (e.key === '\\') setBefore(false)
+    }
+    // Capture phase, so Esc closes a sheet before the app's Esc leaves Edit.
+    window.addEventListener('keydown', down, true)
+    window.addEventListener('keyup', up)
+    return () => {
+      window.removeEventListener('keydown', down, true)
+      window.removeEventListener('keyup', up)
+    }
+  }, [])
 
+  // ---- compare split
+  const splitAt = (e: React.PointerEvent): number => {
+    const r = stage.current!.getBoundingClientRect()
+    return Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100))
+  }
+
+  const by = meta?.by === 'ai' ? `AI · ${meta.model?.split('/').pop()}` : meta?.by === 'auto' ? 'Auto' : meta?.by === 'match' ? 'Matched' : meta ? 'Edited' : null
   const edited = Object.keys(recipe).some((k) => k !== 'reason')
-  const by = meta?.by === 'ai' ? `AI · ${meta.model?.split('/').pop()}` : meta?.by === 'auto' ? 'Auto' : meta ? 'Edited' : null
 
-  if (!shot) return <div className={`edit-row ${mobile ? 'mobile' : ''}`}><div className="edit-stage" /></div>
+  if (!shot) return <div className={`ed ${mobile ? 'mobile' : ''}`} />
   const savedEdit = shot.edits?.[0]
 
+  const dock = (
+    <nav className="ed-dock" aria-label="Edit tools">
+      {TOOLS.map((t, i) => (
+        <button key={t.id} className={`ed-tool ${tool === t.id ? 'on' : ''}`} onClick={() => setTool(tool === t.id ? null : t.id)} aria-pressed={tool === t.id} title={`${t.label}${mobile ? '' : ` (Alt+${i + 1})`}`}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d={t.icon} />
+          </svg>
+          <span>{t.label}</span>
+          {changed[t.id] > 0 && <i className="ed-dot" />}
+        </button>
+      ))}
+    </nav>
+  )
+
+  const sheetBody = (t: Tool): React.ReactNode => {
+    if (t === 'light' || t === 'colour' || t === 'detail') {
+      const list = params[t]
+      return (
+        <>
+          {view === 'dial' ? (
+            <ChipDial params={list} sel={dialSel[t]} onSel={(k) => setDialSel((s) => ({ ...s, [t]: k }))} />
+          ) : (
+            <div className="ed-sliders">
+              {list.map((x) => (
+                <Slider key={x.key} label={x.label} value={x.value} min={x.min} max={x.max} step={x.step} reset={x.reset} fmt={x.fmt} track={x.track} onChange={x.onChange} />
+              ))}
+            </div>
+          )}
+          {t === 'colour' && (
+            <>
+              <Group title="Colour mixer" count={Object.keys(recipe.hsl ?? {}).length}>
+                <Mixer recipe={recipe} onChange={setHsl} />
+              </Group>
+              <Group title="Colour grade" count={Object.keys(recipe.grade ?? {}).length}>
+                {(['shadows', 'midtones', 'highlights'] as const).map((w) => (
+                  <WheelRow key={w} label={w[0].toUpperCase() + w.slice(1)} wheel={recipe.grade?.[w]} onChange={(p) => setWheel(w, p)} />
+                ))}
+                <Slider label="Balance" value={recipe.grade?.balance ?? 0} onChange={(v) => update((r) => ({ ...r, grade: { ...r.grade, balance: v } }))} />
+              </Group>
+            </>
+          )}
+        </>
+      )
+    }
+    if (t === 'looks')
+      return (
+        <LooksPanel
+          work={work}
+          base={base}
+          recipe={recipe}
+          applied={applied}
+          presets={presets}
+          aiLooks={aiLooks}
+          aiBusy={busy === 'looks'}
+          aiReady={!!work && !!ai?.models.length}
+          wb={wb}
+          lookShift={lookShift}
+          tone={tone.id}
+          onTone={(x) => applyTone(x)}
+          onApply={applyLook}
+          strength={strength}
+          onStrength={applyStrength}
+          onSuggest={() => void runLooks()}
+          onSave={(name) =>
+            void api
+              .addPreset(name, recipe)
+              .then((p) => {
+                setPresets((l) => [...l, p])
+                setApplied(`preset-${p.id}`)
+                setLookRec(p.recipe)
+                toast(`Saved "${p.name}"`)
+              })
+              .catch((e) => toast((e as Error).message, 'error'))
+          }
+          onDelete={(pid) => void api.deletePreset(pid).then(() => setPresets((l) => l.filter((x) => x.id !== pid)))}
+        />
+      )
+    if (t === 'local') return <RetouchPanel brush={brush} setBrush={setBrush} sampler={sampler} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} />
+    return (
+      <div className="ed-export">
+        <div className="ed-export-row">
+          <div className="seg" role="radiogroup" aria-label="Export format">
+            <button role="radio" aria-checked={format === 'jpeg'} className={format === 'jpeg' ? 'on' : ''} onClick={() => setFormat('jpeg')}>JPEG</button>
+            <button role="radio" aria-checked={format === 'tiff'} className={format === 'tiff' ? 'on' : ''} onClick={() => setFormat('tiff')} title="16-bit TIFF, for further editing">TIFF 16</button>
+          </div>
+          <button className="tb ep-saveas" disabled={!work || !!busy} onClick={() => void runSaveAs()} title={desktop ? 'Choose where to save this photo' : 'Download this photo'}>
+            {busy === 'saveas' ? <span className="spin" /> : 'Save as…'}
+          </button>
+          <button className="tb primary ep-export" disabled={!work || !!busy} onClick={() => void runExport()} title="Full size into this session's Edited folder, synced with the photo">
+            {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : 'Export'}
+          </button>
+        </div>
+        <p className="ep-foot-note">
+          Export develops the full-size photo into <b>{shot.session}/Edited</b> and syncs it with the original.{savedEdit ? ' A copy is already there; exporting replaces it.' : ''}
+        </p>
+        <div className="ed-export-row two">
+          <button className="tb" onClick={copySettings} title="Ctrl+Shift+C">Copy settings</button>
+          <button className="tb" onClick={pasteSettings} title="Ctrl+Shift+V">Paste settings</button>
+        </div>
+        <Bulk
+          shot={shot}
+          sessionShots={sessionShots}
+          format={format}
+          toast={toast}
+          flush={async () => {
+            clearTimeout(saveTimer.current)
+            await api.saveGrade(shot.id, recipeRef.current)
+          }}
+          onApplied={() => undefined}
+        />
+      </div>
+    )
+  }
+
+  const sheet = (
+    <AnimatePresence initial={false} mode="wait">
+      {tool && (
+        <motion.aside
+          key={tool}
+          className={`ed-sheet t-${tool}`}
+          initial={mobile ? { y: 24, opacity: 0 } : { x: 16, opacity: 0 }}
+          animate={mobile ? { y: 0, opacity: 1 } : { x: 0, opacity: 1 }}
+          exit={mobile ? { y: 24, opacity: 0 } : { x: 16, opacity: 0 }}
+          transition={{ duration: 0.14, ease: [0.2, 0.8, 0.2, 1] }}
+        >
+          <header className="ed-sheet-h">
+            <span className="ed-sheet-t">{TITLES[tool]}</span>
+            {changed[tool] > 0 && <span className="ed-count">{changed[tool]} changed</span>}
+            <span className="ed-sheet-sp" />
+            {(tool === 'light' || tool === 'colour' || tool === 'detail') && (
+              <div className="seg ed-view" role="radiogroup" aria-label="Control style">
+                <button role="radio" aria-checked={view === 'dial'} className={view === 'dial' ? 'on' : ''} onClick={() => setView('dial')} title="Dial">Dial</button>
+                <button role="radio" aria-checked={view === 'sliders'} className={view === 'sliders' ? 'on' : ''} onClick={() => setView('sliders')} title="All sliders">Sliders</button>
+              </div>
+            )}
+            {changed[tool] > 0 && tool !== 'export' && (
+              <button className="ed-mini" onClick={() => resetTool(tool)} title={`Reset ${TITLES[tool].toLowerCase()}`}>
+                Reset
+              </button>
+            )}
+            <button className="ed-mini" onClick={() => setTool(null)} aria-label="Close" title="Close (Esc)">
+              <Icon name="close" size={13} />
+            </button>
+          </header>
+          <div className="ed-sheet-b">{sheetBody(tool)}</div>
+        </motion.aside>
+      )}
+    </AnimatePresence>
+  )
+
   return (
-    <div className={`edit-row ${mobile ? 'mobile' : ''}`}>
-      <div className="edit-stage">
+    <div className={`ed ${mobile ? 'mobile' : ''} ${tool ? 'has-sheet' : ''}`}>
+      {!mobile && dock}
+      <div className="ed-stage">
+        <div className="ed-top">
+          <div className="ed-title">
+            <b>{shot.name}</b>
+            <span className="badge chipx">{work ? (work.raw ? 'RAW' : 'JPEG') : '…'}</span>
+            {by && <span className={`ep-by ${meta?.by}`}>{by}</span>}
+            {savedEdit && <span className="ep-saved" title={`${savedEdit.name} is in this session's Edited folder`}><Icon name="check" size={12} /> Exported</span>}
+          </div>
+          <div className="ed-top-actions">
+            <button className="ed-mini" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></svg>
+            </button>
+            <button className="ed-mini" onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></svg>
+            </button>
+            <button className="ed-mini" onClick={() => update(() => ({}))} disabled={!edited} title="Remove every edit from this photo">Reset all</button>
+            {mobile && onClose && <button className="tb primary" onClick={onClose}>Done</button>}
+          </div>
+        </div>
         <div
           ref={stage}
           className={`edit-canvas ${work ? 'ready' : ''} ${splitOn ? 'split' : ''} ${dragging ? 'drag' : ''}`}
           style={{ ['--p' as string]: `${split}%` }}
-          onPointerDown={splitOn ? splitDown : tab === 'edit' ? undefined : () => setBefore(true)}
-          onPointerMove={splitOn ? splitMove : undefined}
+          onPointerDown={(e) => {
+            if (splitOn) {
+              if (e.button !== 0) return
+              e.currentTarget.setPointerCapture(e.pointerId)
+              setDragging(true)
+              setSplit(splitAt(e))
+            } else if (tool !== 'local') setBefore(true)
+          }}
+          onPointerMove={(e) => splitOn && dragging && setSplit(splitAt(e))}
           onPointerUp={(e) => {
             setBefore(false)
             if (dragging) {
@@ -450,7 +817,6 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           <canvas ref={canvas} className="edit-gl" aria-label={`${shot.name}, edited preview`} />
           {splitOn && beforeUrl && (
             <>
-              {/* The photo as shot, over the left of the divider; the live edit shows through on the right. */}
               <img className="edit-split-before" src={beforeUrl} alt={`${shot.name} as shot`} draggable={false} />
               <div className="ba-handle" aria-hidden><div className="ba-knob">‹›</div></div>
               <span className="badge chipx edit-split-lab l">Original</span>
@@ -465,186 +831,56 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             )}
           </AnimatePresence>
           {before && work && <span className="badge chipx edit-before">Before</span>}
-          {hist && !before && !splitOn && <EditHistogram {...hist} />}
-          {tab === 'edit' && work && !before && !splitOn && (
+          {hist && showHist && !before && !splitOn && <EditHistogram {...hist} />}
+          {tool === 'local' && work && !before && !splitOn && (
             <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} brush={brush} sampler={sampler} />
           )}
-          {work && (
-            <button
-              className={`badge chipx edit-split-btn ${splitOn ? 'lit' : ''}`}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => setSplitOn((s) => !s)}
-              aria-pressed={splitOn}
-              title="Compare original and edited with a slider (Y)"
-            >
-              {!mobile && <span className="key">Y</span>} {splitOn ? 'Close compare' : 'Compare'}
-            </button>
-          )}
-          <div className="edit-hint">
-            {splitOn ? 'Drag to compare' : tab === 'edit' ? <>Hold <span className="key">\</span> to compare</> : mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}
+          <div className="ed-canvas-actions" onPointerDown={(e) => e.stopPropagation()}>
+            <button className={`badge chipx ${showHist ? 'lit' : ''}`} onClick={() => setShowHist((h) => !h)} aria-pressed={showHist} title="Histogram">Histogram</button>
+            {work && (
+              <button className={`badge chipx ${splitOn ? 'lit' : ''}`} onClick={() => setSplitOn((s) => !s)} aria-pressed={splitOn} title="Compare original and edited (Y)">
+                {!mobile && <span className="key">Y</span>} {splitOn ? 'Close compare' : 'Compare'}
+              </button>
+            )}
           </div>
+          {!splitOn && (
+            <div className="edit-hint">{tool === 'local' ? <>Hold <span className="key">\</span> to compare</> : mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}</div>
+          )}
+          <Assistant
+            ai={ai}
+            onKeys={setAi}
+            model={model}
+            onModel={(m) => {
+              setModel(m)
+              store.set(MODEL_KEY, m)
+            }}
+            look={look}
+            onLook={(l) => {
+              setLook(l)
+              store.set(LOOK_KEY, l)
+            }}
+            turns={turns}
+            busy={busy === 'ai' || busy === 'auto'}
+            ready={!!work}
+            onAsk={(t, full, passes) => void ask(t, full, passes)}
+            onAuto={() => void runAuto()}
+            onUndo={undoTurn}
+            open={aiOpen}
+            setOpen={setAiOpen}
+            mobile={mobile}
+            toast={toast}
+          />
         </div>
       </div>
-
-      <aside className="edit-panel">
-        <header className="ep-head">
-          <div>
-            <div className="ep-name">{shot.name}</div>
-            <div className="ep-sub">
-              <span className="badge chipx">{work ? (work.raw ? 'RAW' : 'JPEG') : '…'}</span>
-              {by && <span className={`ep-by ${meta?.by}`}>{by}</span>}
-              {savedEdit && <span className="ep-saved" title={`${savedEdit.name} is in this session's Edited folder`}><Icon name="check" size={12} /> Saved</span>}
-            </div>
-          </div>
-          <div className="ep-head-actions">
-            <button className="tb" onClick={reset} disabled={!edited} title="Reset all sliders">
-              <Icon name="refresh" size={14} /> Reset
-            </button>
-            {mobile && onClose && <button className="tb primary" onClick={onClose}>Done</button>}
-          </div>
-        </header>
-
-        <div className="seg ep-tabs" role="tablist" aria-label="Edit tools">
-          {(['looks', 'edit'] as const).map((t) => (
-            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
-              {t === 'looks' ? 'Looks' : 'Edit'}
-            </button>
-          ))}
-        </div>
-
-        {tab === 'edit' && <AiCard
-          ai={ai}
-          model={model}
-          onModel={(m) => {
-            setModel(m)
-            store.set(MODEL_KEY, m)
-          }}
-          look={look}
-          onLook={(l) => {
-            setLook(l)
-            store.set(LOOK_KEY, l)
-          }}
-          busy={busy}
-          ready={!!work}
-          onAi={(note, passes) => void runAiEdit(note, passes)}
-          onAuto={() => void runAuto()}
-          onKeys={setAi}
-          reason={recipe.reason && (meta?.by === 'ai' || meta?.by === 'auto') ? recipe.reason : null}
-          toast={toast}
-        />}
-
-        {tab === 'looks' && (
-          <div className="ep-scroll">
-            <LooksPanel
-              work={work}
-              base={base}
-              recipe={recipe}
-              applied={applied}
-              presets={presets}
-              aiLooks={aiLooks}
-              aiBusy={busy === 'looks'}
-              aiReady={!!work && !!ai?.models.length}
-              wb={wb}
-              lookShift={lookShift}
-              tone={tone.id}
-              onTone={applyTone}
-              onApply={applyLook}
-              onSuggest={() => void runLooks()}
-              onSave={(name) =>
-                void api
-                  .addPreset(name, recipe)
-                  .then((p) => {
-                    setPresets((l) => [...l, p])
-                    setApplied(`preset-${p.id}`)
-                    toast(`Saved "${p.name}"`)
-                  })
-                  .catch((e) => toast((e as Error).message, 'error'))
-              }
-              onDelete={(pid) => void api.deletePreset(pid).then(() => setPresets((l) => l.filter((x) => x.id !== pid)))}
-            />
-          </div>
-        )}
-
-        {tab === 'edit' && <div className="ep-scroll">
-          <Group title="Light" open={open.light} onToggle={() => toggle('light')}>
-            <Slider label="Exposure" value={recipe.exposure ?? 0} min={-4} max={4} step={0.05} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`} onChange={(v) => setNum('exposure', v)} />
-            <Slider label="Contrast" value={recipe.contrast ?? 0} onChange={(v) => setNum('contrast', v)} />
-            <Slider label="Highlights" value={recipe.highlights ?? 0} onChange={(v) => setNum('highlights', v)} />
-            <Slider label="Shadows" value={recipe.shadows ?? 0} onChange={(v) => setNum('shadows', v)} />
-            <Slider label="Whites" value={recipe.whites ?? 0} onChange={(v) => setNum('whites', v)} />
-            <Slider label="Blacks" value={recipe.blacks ?? 0} onChange={(v) => setNum('blacks', v)} />
-          </Group>
-          <Group title="Colour" open={open.colour} onToggle={() => toggle('colour')}>
-            <Slider label="Temp" value={recipe.temp ?? 0} track="linear-gradient(90deg,#4a7fd4,#d8d8d8,#e3b23c)" onChange={(v) => setNum('temp', v)} />
-            <Slider label="Tint" value={recipe.tint ?? 0} track="linear-gradient(90deg,#4caf6a,#d8d8d8,#c255c9)" onChange={(v) => setNum('tint', v)} />
-            <Slider label="Vibrance" value={recipe.vibrance ?? 0} onChange={(v) => setNum('vibrance', v)} />
-            <Slider label="Saturation" value={recipe.saturation ?? 0} onChange={(v) => setNum('saturation', v)} />
-          </Group>
-          <Group title="Detail" open={open.detail} onToggle={() => toggle('detail')}>
-            <Slider label="Sharpen" value={recipe.sharpen ?? 0} min={0} max={100} onChange={(v) => setNum('sharpen', v)} />
-            <Slider label="Clarity" value={recipe.clarity ?? 0} onChange={(v) => setNum('clarity', v)} />
-          </Group>
-          <Group title="Effects" open={open.effects} onToggle={() => toggle('effects')}>
-            <Slider label="Vignette" value={recipe.vignette?.amount ?? 0} onChange={(v) => update((r) => ({ ...r, vignette: { midpoint: 50, feather: 50, ...r.vignette, amount: v } }))} />
-            <Slider label="Midpoint" value={recipe.vignette?.midpoint ?? 50} min={0} max={100} reset={50} onChange={(v) => update((r) => ({ ...r, vignette: { amount: r.vignette?.amount ?? 0, feather: r.vignette?.feather ?? 50, midpoint: v } }))} />
-            <Slider label="Feather" value={recipe.vignette?.feather ?? 50} min={0} max={100} reset={50} onChange={(v) => update((r) => ({ ...r, vignette: { amount: r.vignette?.amount ?? 0, midpoint: r.vignette?.midpoint ?? 50, feather: v } }))} />
-          </Group>
-          <Group title="Local: radials, spots, dodge & burn" open={open.local} onToggle={() => toggle('local')}>
-            <RetouchPanel
-              brush={brush}
-              setBrush={setBrush}
-              sampler={sampler}
-              recipe={recipe}
-              update={update}
-              sel={sel}
-              setSel={setSel}
-              adding={adding}
-              setAdding={setAdding}
-            />
-          </Group>
-          <Group title="Colour mixer" open={open.mixer} onToggle={() => toggle('mixer')}>
-            <Mixer recipe={recipe} onChange={setHsl} />
-          </Group>
-          <Group title="Colour grade" open={open.grade} onToggle={() => toggle('grade')}>
-            {(['shadows', 'midtones', 'highlights'] as const).map((w) => (
-              <WheelRow key={w} label={w[0].toUpperCase() + w.slice(1)} wheel={recipe.grade?.[w]} onChange={(p) => setWheel(w, p)} />
-            ))}
-            <Slider label="Balance" value={recipe.grade?.balance ?? 0} onChange={(v) => update((r) => ({ ...r, grade: { ...r.grade, balance: v } }))} />
-          </Group>
-        </div>}
-
-        <footer className="ep-foot">
-          <div className="seg" role="radiogroup" aria-label="Export format">
-            <button role="radio" aria-checked={format === 'jpeg'} className={format === 'jpeg' ? 'on' : ''} onClick={() => setFormat('jpeg')}>JPEG</button>
-            <button role="radio" aria-checked={format === 'tiff'} className={format === 'tiff' ? 'on' : ''} onClick={() => setFormat('tiff')} title="16-bit TIFF, for further editing">TIFF 16</button>
-          </div>
-          <button className="tb ep-saveas" disabled={!work || !!busy} onClick={() => void runSaveAs()} title={desktop ? 'Choose where to save this photo' : 'Download this photo'}>
-            {busy === 'saveas' ? <span className="spin" /> : 'Save as…'}
-          </button>
-          <button className="tb primary ep-export" disabled={!work || !!busy} onClick={() => void runExport()} title="Full size into this session's Edited folder, synced with the photo">
-            {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : 'Export'}
-          </button>
-          <div className="ep-foot-note">Export saves to <b>{shot.session}/Edited</b> and syncs with the photo.</div>
-          <Bulk
-            shot={shot}
-            sessionShots={sessionShots}
-            format={format}
-            toast={toast}
-            flush={async () => {
-              clearTimeout(saveTimer.current)
-              await api.saveGrade(shot.id, recipe)
-            }}
-            onApplied={() => undefined}
-          />
-        </footer>
-      </aside>
+      {sheet}
+      {mobile && dock}
 
       <AnimatePresence>
         {consent && (
           <motion.div className="sheet-backdrop scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => { consent.resolve(false); setConsent(null) }}>
             <motion.div className="ep-consent" role="dialog" aria-label="Send preview to AI" onClick={(e) => e.stopPropagation()} initial={{ opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8 }}>
               <h3>Send this photo to {consent.provider === 'anthropic' ? 'Anthropic' : 'Nous'}?</h3>
-              <p>AI grade sends a 1024px preview of this photo, its histogram and camera settings to the model. The original stays on this computer.</p>
+              <p>AI sends a 1024px preview of this photo, its histogram and camera settings to the model. The original stays on this computer.</p>
               <div className="ep-consent-actions">
                 <button className="tb" onClick={() => { consent.resolve(false); setConsent(null) }}>Cancel</button>
                 <button className="tb" onClick={() => { consent.resolve(true); setConsent(null) }}>Send once</button>
@@ -668,131 +904,13 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   )
 }
 
-function AiCard(p: {
-  ai: AiState | null
-  model: string
-  onModel: (m: string) => void
-  look: string
-  onLook: (l: string) => void
-  busy: 'ai' | 'auto' | 'export' | 'saveas' | 'looks' | 'retouch' | null
-  ready: boolean
-  onAi: (note: string, passes: number) => void
-  onAuto: () => void
-  onKeys: (s: AiState) => void
-  reason: string | null
-  toast: (t: string, tone?: 'error' | 'info') => void
-}) {
-  const [setup, setSetup] = useState(false)
-  const [provider, setProvider] = useState<'anthropic' | 'nous'>('anthropic')
-  const [key, setKey] = useState('')
-  const [lookOpen, setLookOpen] = useState(false)
-  const [note, setNote] = useState('')
-  const [passes, setPasses] = useState(() => Math.min(3, Math.max(1, Number(store.get('shotdrop.edit.passes', '2')) || 2)))
-  const models = p.ai?.models ?? []
-  const none = p.ai !== null && models.length === 0
-  const save = async (): Promise<void> => {
-    try {
-      p.onKeys(await api.setAiKey(provider, key))
-      setKey('')
-      setSetup(false)
-      p.toast('Key saved on this computer', 'info')
-    } catch (e) {
-      p.toast((e as Error).message, 'error')
-    }
-  }
-  return (
-    <section className="ep-ai">
-      {!none && (
-        <textarea
-          className="ep-note"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          rows={2}
-          maxLength={600}
-          placeholder="What do you want? e.g. “warmer skin, darker background, fill the marks on the wall” (optional)"
-          aria-label="What should AI do"
-        />
-      )}
-      <div className="ep-ai-row three">
-        <button className="tb primary ep-ai-go" disabled={!p.ready || !!p.busy || none} onClick={() => p.onAi(note, passes)} title={none ? 'Add an API key first' : 'AI grades the photo and retouches it (spots, radials, dodge & burn)'}>
-          {p.busy === 'ai' ? <><span className="spin dark" /> Editing…</> : <><Sparkle /> AI edit</>}
-        </button>
-        <div className="seg rt-passes" role="radiogroup" aria-label="AI passes" title="Passes: after the first, AI reviews its own result and corrects it">
-          {[1, 2, 3].map((n) => (
-            <button
-              key={n}
-              role="radio"
-              aria-checked={passes === n}
-              className={passes === n ? 'on' : ''}
-              onClick={() => {
-                setPasses(n)
-                store.set('shotdrop.edit.passes', String(n))
-              }}
-            >
-              {n}×
-            </button>
-          ))}
-        </div>
-        <button className="tb ep-auto" disabled={!p.ready || !!p.busy} onClick={p.onAuto} title="Quick algorithmic fix: colour cast and exposure">
-          {p.busy === 'auto' ? <span className="spin" /> : 'Auto'}
-        </button>
-      </div>
-      {!none && models.length > 0 && (
-        <div className="ep-ai-opts">
-          <select value={models.some((m) => m.id === p.model) ? p.model : models[0].id} onChange={(e) => p.onModel(e.target.value)} aria-label="AI model">
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>{m.label}</option>
-            ))}
-          </select>
-          <button className={`tb ${lookOpen ? 'on' : ''}`} onClick={() => setLookOpen((o) => !o)} aria-expanded={lookOpen}>Look</button>
-          <button className="tb" onClick={() => setSetup((s) => !s)} title="API keys"><Icon name="settings" size={14} /></button>
-        </div>
-      )}
-      <AnimatePresence initial={false}>
-        {lookOpen && (
-          <motion.div className="ep-look" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
-            <textarea value={p.look} onChange={(e) => p.onLook(e.target.value)} rows={3} maxLength={600} aria-label="Target look for AI grade" />
-          </motion.div>
-        )}
-      </AnimatePresence>
-      {(none || setup) && isRemote && <p className="ep-keys-note">Add an AI key on the ShotDrop computer to use AI grade here.</p>}
-      {(none || setup) && !isRemote && (
-        <div className="ep-keys">
-          {none && <p>Add an Anthropic or Nous key to grade with AI. It's stored on this computer only.</p>}
-          <div className="ep-keys-row">
-            <select value={provider} onChange={(e) => setProvider(e.target.value as 'anthropic' | 'nous')} aria-label="Provider">
-              <option value="anthropic">Anthropic{p.ai?.providers.anthropic.configured ? ' ✓' : ''}</option>
-              <option value="nous">Nous{p.ai?.providers.nous.configured ? ' ✓' : ''}</option>
-            </select>
-            <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="API key" autoComplete="off" aria-label="API key" />
-            <button className="tb" disabled={!key.trim()} onClick={() => void save()}>Save</button>
-          </div>
-        </div>
-      )}
-      <AnimatePresence>
-        {p.reason && (
-          <motion.p className="ep-reason" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-            {p.reason}
-          </motion.p>
-        )}
-      </AnimatePresence>
-    </section>
-  )
-}
-
-function Sparkle() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-      <path d="M8 1.5l1.6 4.1 4.1 1.6-4.1 1.6L8 12.9 6.4 8.8 2.3 7.2l4.1-1.6L8 1.5zM13 11l.6 1.4 1.4.6-1.4.6L13 15l-.6-1.4-1.4-.6 1.4-.6L13 11z" fill="currentColor" />
-    </svg>
-  )
-}
-
-function Group({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+/** A collapsible sub-section inside a sheet, with a changed count. */
+function Group({ title, count = 0, children }: { title: string; count?: number; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false)
   return (
     <section className={`ep-group ${open ? 'open' : ''}`}>
-      <button className="ep-group-h" onClick={onToggle} aria-expanded={open}>
-        <span>{title}</span>
+      <button className="ep-group-h" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span>{title}{count > 0 && <em className="ed-count">{count}</em>}</span>
         <Icon name="chevron" size={14} />
       </button>
       <AnimatePresence initial={false}>

@@ -5,6 +5,7 @@ import { LOOKS, TONES, type Look, type Tone } from '@shared/looks'
 import type { Preset } from '../../api'
 import { GradeGL, shrinkWorking, type Working } from '../../grade/gl'
 import { Icon } from '../Icon'
+import { Slider } from './Slider'
 
 export interface AiLook { name: string; description: string; recipe: Recipe }
 export interface WB { temp: number; tint: number }
@@ -28,6 +29,9 @@ interface Props {
   onSuggest: () => void
   onSave: (name: string) => void
   onDelete: (id: number) => void
+  /** Strength of the applied look, 0..100 (shown while a look is applied). */
+  strength?: number
+  onStrength?: (v: number) => void
 }
 
 interface Card { id: string; name: string; sub?: string; recipe: Recipe; presetId?: number; swatch?: string }
@@ -132,7 +136,14 @@ export function LooksPanel(p: Props) {
   )
 
   return (
-    <div className="lk">
+    <div className="lk rows">
+      <AnimatePresence initial={false}>
+        {p.applied && p.applied !== 'natural' && p.onStrength && (
+          <motion.section className="lk-sec lk-strength" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
+            <Slider label={`Strength · ${looks.find((c) => c.id === p.applied)?.name ?? 'Look'}`} value={p.strength ?? 100} min={0} max={100} reset={100} fmt={(v) => `${Math.round(v)}%`} onChange={p.onStrength} />
+          </motion.section>
+        )}
+      </AnimatePresence>
       <section className="lk-sec">
         <div className="lk-h">
           <span>Suggested for this photo</span>

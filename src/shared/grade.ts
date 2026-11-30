@@ -63,15 +63,17 @@ export interface Radial {
   hue?: number
   colour?: number
   label?: string
+  /** Hidden: kept in the recipe but not rendered or exported (the layer list's eye toggle). */
+  off?: boolean
 }
 
 /** Spot heal: replaces a small round area with a patch from a nearby source spot. */
 /** Spot fix. 'heal' copies a nearby patch (sx, sy), colour-matched by `g`; 'fill' paints the area in from its own
  *  surroundings (best for flat areas: walls, sky, plain fabric). */
-export interface Spot { x: number; y: number; r: number; sx: number; sy: number; mode?: 'heal' | 'fill'; g?: [number, number, number] }
+export interface Spot { x: number; y: number; r: number; sx: number; sy: number; mode?: 'heal' | 'fill'; g?: [number, number, number]; off?: boolean }
 
 /** A dodge (amount > 0, lighten) or burn (amount < 0, darken) brush stroke. Points normalised like Radial x/y. */
-export interface Stroke { pts: [number, number][]; r: number; amount: number; soft?: number }
+export interface Stroke { pts: [number, number][]; r: number; amount: number; soft?: number; off?: boolean }
 export const MAX_STROKES = 40
 /** Exposure at a full-strength dodge or burn, in EV. */
 export const DB_EV = 1.2
@@ -137,6 +139,7 @@ export function sanitize(r: unknown): Recipe {
       .map((l): Radial => {
         const o: Radial = { x: num(l.x, 0, 1) ?? 0.5, y: num(l.y, 0, 1) ?? 0.5, r: num(l.r, 0.01, 1) ?? 0.2, feather: num(l.feather, 0, 100) ?? 50 }
         if (l.invert === true) o.invert = true
+        if (l.off === true) o.off = true
         const k = (key: 'exposure' | 'temp' | 'tint' | 'saturation' | 'clarity' | 'blur' | 'colour', lo: number, hi: number): void => {
           const v = num(l[key], lo, hi)
           if (v) o[key] = v
@@ -163,6 +166,7 @@ export function sanitize(r: unknown): Recipe {
         const src = autoSource(sp)
         const o: Spot = { ...sp, sx: num(p.sx, 0, 1) ?? src.sx, sy: num(p.sy, 0, 1) ?? src.sy }
         if (p.mode === 'fill') o.mode = 'fill'
+        if (p.off === true) o.off = true
         if (Array.isArray(p.g) && p.g.length === 3) o.g = [num(p.g[0], 0.4, 2.5) ?? 1, num(p.g[1], 0.4, 2.5) ?? 1, num(p.g[2], 0.4, 2.5) ?? 1]
         return o
       })
@@ -179,7 +183,8 @@ export function sanitize(r: unknown): Recipe {
           .map((q) => [num(q[0], 0, 1) ?? 0, num(q[1], 0, 1) ?? 0] as [number, number]),
         r: num(t.r, 0.003, 0.2) ?? 0.03,
         amount: num(t.amount, -100, 100) ?? 0,
-        soft: num(t.soft, 0, 100) ?? 60
+        soft: num(t.soft, 0, 100) ?? 60,
+        ...(t.off === true ? { off: true } : {})
       }))
       .filter((t) => t.pts.length && t.amount)
       .slice(0, MAX_STROKES)
@@ -199,6 +204,22 @@ export function autoSource(sp: { x: number; y: number; r: number }): { sx: numbe
 export function lookOf(r: Recipe): Recipe {
   const { exposure: _e, temp: _t, tint: _n, local: _l, spots: _s, strokes: _k, reason: _r, ...look } = r
   return look
+}
+
+/** A look at `k` (0..1) of its strength: every adjustment scaled toward neutral, curve points toward the diagonal. */
+export function scaleLook(look: Recipe, k: number): Recipe {
+  if (k >= 0.999) return look
+  const n = (v: number | undefined): number | undefined => (v === undefined ? undefined : v * k)
+  const out: Recipe = { ...look }
+  for (const key of ['exposure', 'temp', 'tint', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'vibrance', 'saturation', 'sharpen', 'clarity'] as const) out[key] = n(look[key])
+  if (look.hsl) out.hsl = Object.fromEntries(Object.entries(look.hsl).map(([b, v]) => [b, { h: n(v?.h), s: n(v?.s), l: n(v?.l) }]))
+  if (look.grade) {
+    const w = (x: Wheel | undefined): Wheel | undefined => (x ? { hue: x.hue, sat: x.sat * k } : undefined)
+    out.grade = { shadows: w(look.grade.shadows), midtones: w(look.grade.midtones), highlights: w(look.grade.highlights), balance: n(look.grade.balance) }
+  }
+  if (look.vignette) out.vignette = { ...look.vignette, amount: look.vignette.amount * k }
+  if (look.curve) out.curve = look.curve.map(([x, y]) => [x, x + (y - x) * k] as [number, number])
+  return out
 }
 
 /** Apply a look on top of a photo's own corrections and retouching. A look's temp/tint are a colour shift added to the
@@ -379,12 +400,12 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
   }
   const wheels = new Float32Array([...wheelRgb(rc.grade?.shadows), ...wheelRgb(rc.grade?.midtones), ...wheelRgb(rc.grade?.highlights)])
   const locals = new Float32Array(MAX_LOCAL * LOCAL_STRIDE)
-  const ls = rc.local ?? []
+  const ls = (rc.local ?? []).filter((l) => !l.off)
   ls.forEach((l, i) =>
     locals.set([l.x, l.y, l.r, (l.feather ?? 50) / 100, l.invert ? 1 : 0, l.exposure ?? 0, l.temp ?? 0, l.saturation ?? 0, l.clarity ?? 0, l.blur ?? 0, l.tint ?? 0, 0, ...washRgb(l.hue, l.colour), 0], i * LOCAL_STRIDE)
   )
   const spots = new Float32Array(MAX_SPOTS * SPOT_STRIDE)
-  const sp = rc.spots ?? []
+  const sp = (rc.spots ?? []).filter((x) => !x.off)
   sp.forEach((p, i) => spots.set([p.x, p.y, p.r, p.mode === 'fill' ? 1 : 0, p.sx, p.sy, 0, 0, ...(p.g ?? [1, 1, 1]), 0], i * SPOT_STRIDE))
   const v = rc.vignette
   const detail = !!rc.sharpen || !!rc.clarity || ls.some((l) => l.clarity || l.blur)
@@ -658,7 +679,7 @@ export function strokeSvgs(strokes: Stroke[] | undefined, W: number, H: number):
     let body = ''
     let n = 0
     for (const s of strokes ?? []) {
-      if (Math.sign(s.amount) !== sign) continue
+      if (s.off || Math.sign(s.amount) !== sign) continue
       const pts = s.pts.length === 1 ? [s.pts[0], s.pts[0]] : s.pts
       const width = Math.max(1, 2 * s.r * long)
       const blur = Math.max(0.01, s.r * long * ((s.soft ?? 60) / 100) * 0.6)

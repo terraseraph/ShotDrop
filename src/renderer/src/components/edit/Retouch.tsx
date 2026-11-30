@@ -62,6 +62,21 @@ export function RetouchPanel(p: PanelProps) {
     <button key={`${kind}${i}`} className={`rt-item ${p.sel?.kind === kind && p.sel.i === i ? 'on' : ''}`} onClick={() => p.setSel({ kind, i })}>
       <span className={`rt-dot ${dot}`} />
       <span className="rt-label">{label}</span>
+      <span
+        className={`rt-eye ${((p.recipe[listKey] as { off?: boolean }[] | undefined)?.[i]?.off) ? 'off' : ''}`}
+        role="button"
+        aria-label="Show or hide"
+        title="Show / hide"
+        onClick={(e) => {
+          e.stopPropagation()
+          p.update((r) => ({ ...r, [listKey]: ((r[listKey] as { off?: boolean }[]) ?? []).map((x, j) => (j === i ? { ...x, off: !x.off } : x)) }))
+        }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+          <circle cx="12" cy="12" r="3" />
+        </svg>
+      </span>
       <span className="rt-x" role="button" aria-label="Remove" onClick={(e) => { e.stopPropagation(); remove(listKey, i) }}><Icon name="close" size={11} /></span>
     </button>
   )
@@ -127,7 +142,7 @@ export function RetouchPanel(p: PanelProps) {
         {locals.map((l, i) => item('local', i, l.label || `Radial ${i + 1}`, 'radial', 'local'))}
         {spots.map((s, i) => item('spot', i, `${s.mode === 'fill' ? 'Fill' : 'Heal'} ${i + 1}`, 'spot', 'spots'))}
         {strokes.map((s, i) => item('stroke', i, `${s.amount > 0 ? 'Dodge' : 'Burn'} ${i + 1}`, s.amount > 0 ? 'dodge' : 'burn', 'strokes'))}
-        {!locals.length && !spots.length && !strokes.length && <p className="lk-empty">No local edits yet. Use AI retouch, or add a radial, spot fix or dodge & burn.</p>}
+        {!locals.length && !spots.length && !strokes.length && <p className="lk-empty">No local edits yet. Add a radial, spot fix or dodge & burn, or ask AI.</p>}
         {strokes.length > 1 && (
           <button className="tb rt-clear" onClick={() => { p.update((r) => ({ ...r, strokes: [] })); p.setSel(null) }}>
             Clear all dodge & burn

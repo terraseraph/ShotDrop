@@ -251,6 +251,21 @@ export class GradeService {
     return { ...this.set(shotId, { ...r.recipe, reason }, { by: 'ai', model: r.meta?.model }), passes: r.passes }
   }
 
+  /** Conversation turn: change the current edit as asked (first turn with nothing edited yet: a full AI edit). */
+  async aiRefine(shotId: number, o: { model?: string; look?: string; note: string; history?: string[] }): Promise<GradeState> {
+    if (!this.lib.get(shotId)) throw new Error('Shot not found')
+    const current = this.get(shotId).recipe
+    if (!Object.keys(current).some((k) => k !== 'reason')) return this.aiEdit(shotId, { model: o.model, look: o.look, note: o.note, passes: 1 })
+    const jpeg = await this.preview(shotId, current, { grid: true, tools: true })
+    const r = await this.ai.refine({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, note: o.note, look: o.look ?? DEFAULT_LOOK, history: o.history ?? [], source: this.source(shotId) })
+    // Spots the model added or moved snap onto marks; ones it kept stay exactly where they were.
+    const same = (a: Spot, b: Spot): boolean => Math.abs(a.x - b.x) < 1e-4 && Math.abs(a.y - b.y) < 1e-4
+    const kept = (r.recipe.spots ?? []).filter((s) => current.spots?.some((c) => same(c, s))).map((s) => current.spots!.find((c) => same(c, s))!)
+    const fresh = await this.planSpots(shotId, (r.recipe.spots ?? []).filter((s) => !current.spots?.some((c) => same(c, s))))
+    const spots = [...kept, ...(fresh ?? [])]
+    return this.set(shotId, { ...r.recipe, spots: spots.length ? spots : undefined }, { by: 'ai', model: r.model })
+  }
+
   // ---- bulk ----
   job(id: number): GradeJob | undefined {
     return this.jobs.get(id)
