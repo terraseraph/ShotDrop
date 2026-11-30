@@ -16,9 +16,11 @@ interface Props {
   /** Multi-select (Edit): ticked photos, Ctrl+click toggles, Shift+click selects a range, or the corner box. */
   chosen?: number[]
   onChosen?: (ids: number[]) => void
+  /** Shot id -> number of versions (Edit), shown as a badge when more than one. */
+  versions?: Record<number, number>
 }
 
-export function Filmstrip({ shots, selectedId, freshIds, follow, cull, onSelect, chosen, onChosen }: Props) {
+export function Filmstrip({ shots, selectedId, freshIds, follow, cull, onSelect, chosen, onChosen, versions }: Props) {
   const picked = new Set(chosen ?? [])
   const toggle = (id: number): void => onChosen?.(picked.has(id) ? (chosen ?? []).filter((x) => x !== id) : [...(chosen ?? []), id])
   const strip = useRef<HTMLDivElement>(null)
@@ -95,6 +97,7 @@ export function Filmstrip({ shots, selectedId, freshIds, follow, cull, onSelect,
                 {c?.blink && <span className="badge">eyes closed</span>}
                 {c && c.size > 1 && c.best && <span className="badge best">best</span>}
                 {s.edits?.length > 0 && <span className="badge edited">edited</span>}
+                {(versions?.[s.id] ?? 0) > 1 && <span className="badge versions" title={`${versions![s.id]} versions`}>{versions![s.id]} versions</span>}
                 {fresh && <span className="badge new">new</span>}
               </span>
             </motion.button>

@@ -248,3 +248,5 @@ button.chipx.lit { color: var(--accent); }
 .sb-sel .tb { height: 26px; font-size: 12px; }
 .sb-rej { color: var(--reject-text); }
 .sb-hint { margin-left: auto; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+.badge.versions { background: var(--accent-dim); color: var(--accent); }

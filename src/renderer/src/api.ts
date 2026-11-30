@@ -5,6 +5,7 @@ import type { LibraryMeta } from '@shared/remote'
 import type { Recipe, RecipeMeta } from '@shared/grade'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' | 'video' }
+export interface Version { id: number; name: string; active: boolean; edited: boolean }
 export interface VideoState { duration: number; width: number; height: number; fps: number; t: number; keys: number[] }
 export interface Preset { id: number; name: string; recipe: Recipe; full?: boolean }
 export interface GradeJob { id: number; kind: 'apply' | 'export'; total: number; done: number; failed: number; errors: string[]; status: 'running' | 'done' | 'cancelled'; paths: string[] }
@@ -192,6 +193,13 @@ export const api = {
   exportBatch: (ids: number[], format: 'jpeg' | 'tiff') => req<GradeJob>('POST', '/api/grade/export-batch', { ids, format }),
   gradeJob: (jid: number) => req<GradeJob>('GET', `/api/grade/jobs/${jid}`),
   video: (id: number) => req<VideoState>('GET', `/api/shots/${id}/video`),
+  versions: (id: number) => req<Version[]>('GET', `/api/shots/${id}/versions`),
+  versionCounts: () => req<Record<number, number>>('GET', '/api/grade/version-counts'),
+  addVersion: (id: number, name: string, from: 'current' | 'blank') => req<{ versions: Version[]; state: GradeState }>('POST', `/api/shots/${id}/versions`, { name, from }),
+  switchVersion: (id: number, vid: number) => req<{ versions: Version[]; state: GradeState }>('POST', `/api/shots/${id}/versions/${vid}/switch`),
+  renameVersion: (id: number, vid: number, name: string) => req<Version[]>('PUT', `/api/shots/${id}/versions/${vid}`, { name }),
+  deleteVersion: (id: number, vid: number) => req<{ versions: Version[]; state: GradeState }>('DELETE', `/api/shots/${id}/versions/${vid}`),
+  exportVersions: (id: number, b: { format: 'jpeg' | 'tiff'; quality?: number }) => req<GradeJob>('POST', `/api/shots/${id}/versions/export`, b),
   setVideo: (id: number, b: { t?: number; keys?: number[] }) => req<VideoState>('PUT', `/api/shots/${id}/video`, b),
   autoKeys: (id: number) => req<VideoState>('POST', `/api/shots/${id}/video/keys/auto`),
   exportVideo: (id: number) => req<GradeJob>('POST', `/api/shots/${id}/video/export`),

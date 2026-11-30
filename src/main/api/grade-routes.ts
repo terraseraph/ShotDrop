@@ -73,6 +73,47 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
     }
   })
 
+  // ---- versions: several complete edits per photo (e.g. "Pop art", "Boudoir")
+  app.get('/api/grade/version-counts', async () => core.grade.versionCounts())
+  app.get('/api/shots/:id/versions', async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    return core.grade.versions(id(req))
+  })
+  app.post('/api/shots/:id/versions', { schema: { body: { type: 'object', properties: { name: { type: 'string', maxLength: 60 }, from: { enum: ['current', 'blank'] } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    const b = (req.body ?? {}) as { name?: string; from?: 'current' | 'blank' }
+    return core.grade.addVersion(id(req), b.name ?? 'Version', b.from ?? 'current')
+  })
+  app.post('/api/shots/:id/versions/:vid/switch', async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return core.grade.switchVersion(id(req), Number((req.params as { vid: string }).vid))
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+  app.put('/api/shots/:id/versions/:vid', { schema: { body: { type: 'object', required: ['name'], properties: { name: { type: 'string', maxLength: 60 } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return core.grade.renameVersion(id(req), Number((req.params as { vid: string }).vid), (req.body as { name: string }).name)
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+  app.delete('/api/shots/:id/versions/:vid', async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return core.grade.deleteVersion(id(req), Number((req.params as { vid: string }).vid))
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+  app.post('/api/shots/:id/versions/export', { schema: { body: { type: 'object', properties: { format: { enum: ['jpeg', 'tiff'] }, quality: { type: 'number', minimum: 1, maximum: 100 } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    const b = (req.body ?? {}) as { format?: 'jpeg' | 'tiff'; quality?: number }
+    return core.grade.exportVersions(id(req), { format: b.format ?? 'jpeg', quality: b.quality ?? 90 })
+  })
+
   // ---- video: the frame shown, key frames for the AI, export through a LUT
   app.get('/api/shots/:id/video', async (req, reply) => {
     if (!exists(req, reply)) return reply

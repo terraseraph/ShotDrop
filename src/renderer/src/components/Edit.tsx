@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Shot } from '@shared/types'
 import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, lookOf, neutralFrom, prepare, sanitize, scaleLook, withLook, type Focus, type FocusRange, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
-import { api, desktop, type AiState, type GradeJob, type Preset, type VideoState } from '../api'
+import { api, desktop, type AiState, type GradeJob, type GradeState, type Preset, type Version, type VideoState } from '../api'
 import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from '../grade/gl'
 import { Icon } from './Icon'
 import { Slider } from './edit/Slider'
@@ -16,6 +16,7 @@ import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from 
 import { Bulk } from './edit/Bulk'
 import { MiniMap } from './edit/MiniMap'
 import { VideoBar } from './edit/VideoBar'
+import { Versions } from './edit/Versions'
 import './Edit.css'
 import './edit/Editor.css'
 
@@ -28,6 +29,8 @@ interface Props {
   onClose?: () => void
   /** The photos of this shot's session, for batch apply / export. */
   sessionShots?: Shot[]
+  /** A photo's number of versions changed (the filmstrip badge). */
+  onVersions?: (id: number, count: number) => void
   /** Photos ticked in the filmstrip: Batch can apply the look to exactly these. */
   chosenShots?: Shot[]
   /** Pick / reject / clear this photo (the culling flag). */
@@ -82,7 +85,7 @@ const TINT_TRACK = 'linear-gradient(90deg,#4caf6a,#d8d8d8,#c255c9)'
  * time; the AI assistant is a separate panel over the photo that stays open alongside any sheet. Live GPU preview of a
  * linear working image; every change autosaves and can be undone.
  */
-export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionShots = [], chosenShots = [], onFlag }: Props) {
+export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionShots = [], chosenShots = [], onFlag, onVersions }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const glRef = useRef<GradeGL | null>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -143,6 +146,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [look, setLook] = useState(() => store.get(LOOK_KEY, DEFAULT_LOOK))
   const [consent, setConsent] = useState<null | { provider: string; resolve: (ok: boolean) => void }>(null)
   const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg')
+  /** The photo's versions (one implicit "Edit" until a second is added). */
+  const [versions, setVersions] = useState<Version[]>([])
+  const [versionBusy, setVersionBusy] = useState(false)
   /** Videos: the clip's state (frame shown, key frames) and a running export's progress. */
   const [video, setVideo] = useState<VideoState | null>(null)
   const [videoJob, setVideoJob] = useState<GradeJob | null>(null)
@@ -268,6 +274,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     const vid = !!shot?.files.some((f) => f.kind === 'video') && !shot?.files.some((f) => f.kind === 'raw' || f.kind === 'jpeg')
     setLoading(raw ? 'Developing RAW…' : vid ? 'Reading the video…' : 'Loading…')
     if (vid) api.video(shotId).then((v) => !ctl.signal.aborted && setVideo(v)).catch(() => undefined)
+    api.versions(shotId).then((v) => !ctl.signal.aborted && setVersions(v)).catch(() => setVersions([]))
     Promise.all([api.working(shotId, ctl.signal).then(parseWorking), api.grade(shotId)])
       .then(([w, g]) => {
         if (ctl.signal.aborted) return
@@ -600,6 +607,64 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (store.get(CONSENT_KEY, '').split(',').includes(provider)) return Promise.resolve(true)
     return new Promise((resolve) => setConsent({ provider, resolve }))
   }
+  // ---- versions: switch / add / rename / delete. The edit on screen is saved first; the new one loads like a fresh photo's.
+  const flushSave = async (): Promise<void> => {
+    clearTimeout(saveTimer.current)
+    if (shotId !== null) await api.saveGrade(shotId, recipeRef.current)
+  }
+  const showVersion = (g: GradeState): void => {
+    setRecipe(g.recipe)
+    saved.current = g.recipe
+    setMeta(g.meta)
+    resetLook(g.recipe)
+    undoStack.current = []
+    redoStack.current = []
+    bumpHistory((n) => n + 1)
+    setTurns([])
+    setSel(null)
+    setAdding(null)
+    setShow(null)
+    if (shotId !== null) onEdited(shotId, !!g.meta)
+  }
+  const versionAction = async (fn: () => Promise<{ versions: Version[]; state?: GradeState } | Version[]>, done?: string): Promise<void> => {
+    if (shotId === null) return
+    const id = shotId
+    setVersionBusy(true)
+    try {
+      await flushSave()
+      const r = await fn()
+      if (idRef.current !== id) return
+      const list = Array.isArray(r) ? r : r.versions
+      setVersions(list)
+      onVersions?.(id, list.length)
+      if (!Array.isArray(r) && r.state) showVersion(r.state)
+      if (done) toast(done)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setVersionBusy(false)
+    }
+  }
+  const exportAllVersions = async (): Promise<void> => {
+    if (shotId === null) return
+    try {
+      await flushSave()
+      let j = await api.exportVersions(shotId, { format, quality: 90 })
+      setVideoJob(j)
+      while (j.status === 'running') {
+        await new Promise((r) => setTimeout(r, 800))
+        j = await api.gradeJob(j.id)
+        setVideoJob(j)
+      }
+      if (j.failed) toast(`${j.done - j.failed} of ${j.total} exported; ${j.errors[0] ?? ''}`, 'error')
+      else toast(`Exported ${j.total} versions to Edited`)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setVideoJob(null)
+    }
+  }
+
   // ---- video: change the frame being edited (the grade is the clip's), key frames for the AI
   const isVideo = !!shot?.files.some((f) => f.kind === 'video') && !shot?.files.some((f) => f.kind === 'raw' || f.kind === 'jpeg')
   const seekVideo = async (t: number): Promise<void> => {
@@ -1224,6 +1289,16 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         <div className="ed-top">
           <div className="ed-title">
             <b>{shot.name}</b>
+            {versions.length > 0 && (
+              <Versions
+                versions={versions}
+                busy={versionBusy}
+                onSwitch={(vid) => void versionAction(() => api.switchVersion(shot.id, vid))}
+                onAdd={(name, from) => void versionAction(() => api.addVersion(shot.id, name, from), `New version "${name}"`)}
+                onRename={(vid, name) => void versionAction(() => api.renameVersion(shot.id, vid, name))}
+                onDelete={(vid) => void versionAction(() => api.deleteVersion(shot.id, vid))}
+              />
+            )}
             <span className="badge chipx">{work ? (work.raw ? 'RAW' : isVideo ? 'VIDEO' : 'JPEG') : '…'}</span>
             {by && <span className={`ep-by ${meta?.by}`}>{by}</span>}
             {savedEdit && <span className="ep-saved" title={`${savedEdit.name} is in this session's Edited folder`}><Icon name="check" size={12} /> Exported</span>}
@@ -1249,7 +1324,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
                   </button>
                 ) : (
                   <button className="ed-export-go" disabled={!work || !!busy} onClick={() => void runExport()} title={`Export ${format === 'jpeg' ? 'JPEG' : '16-bit TIFF'} into this session's Edited folder (synced)`}>
-                    {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : <>Export <em>{format === 'jpeg' ? 'JPEG' : 'TIFF'}</em></>}
+                    {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : videoJob ? <><span className="spin dark" /> {videoJob.done}/{videoJob.total}</> : <>Export <em>{format === 'jpeg' ? 'JPEG' : 'TIFF'}</em></>}
                   </button>
                 )}
                 <button className={`ed-export-more ${exportMenu ? 'on' : ''}`} onClick={() => setExportMenu((v) => !v)} aria-expanded={exportMenu} aria-label="Export options" title="Format, Save as, copy / paste settings, batch">
@@ -1266,6 +1341,11 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
                     {!isVideo && (
                       <button role="menuitem" disabled={!work || !!busy} onClick={() => (setExportMenu(false), void runSaveAs())}>
                         {desktop ? 'Save as…' : 'Download'} <span className="ed-menu-note">{format === 'jpeg' ? 'JPEG' : 'TIFF'}, anywhere you choose</span>
+                      </button>
+                    )}
+                    {versions.length > 1 && (
+                      <button role="menuitem" disabled={!work || !!videoJob || !!busy} onClick={() => (setExportMenu(false), void exportAllVersions())}>
+                        Export all versions <span className="ed-menu-note">{versions.length} files{isVideo ? ' (MP4)' : ''}</span>
                       </button>
                     )}
                     <button role="menuitem" onClick={() => (setExportMenu(false), void saveCube())}>

@@ -23,6 +23,8 @@ const MAGIC = 'SDW1'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' | 'video' }
 /** A video being edited: its length and size, the frame shown in the editor, and the key frames the AI looks at. */
+/** One of a photo's versions (e.g. "Pop art", "Boudoir"): each a complete edit, exported to its own file. */
+export interface Version { id: number; name: string; active: boolean; edited: boolean }
 export interface VideoState { duration: number; width: number; height: number; fps: number; t: number; keys: number[] }
 /** full: the whole edit (light, white balance, colour, effects; local edits only if chosen); otherwise only the look. */
 export interface Preset { id: number; name: string; recipe: Recipe; full?: boolean }
@@ -60,6 +62,12 @@ export class GradeService {
       /* already there */
     }
     db.exec(`CREATE TABLE IF NOT EXISTS grade_chips (id INTEGER PRIMARY KEY, label TEXT NOT NULL, ask TEXT NOT NULL, created_at INTEGER NOT NULL)`)
+    // Versions: the active one is mirrored in `grades` (so everything else edits it unchanged); the rest wait here.
+    db.exec(`CREATE TABLE IF NOT EXISTS grade_versions (
+      id INTEGER PRIMARY KEY, shot_id INTEGER NOT NULL, name TEXT NOT NULL, recipe TEXT NOT NULL, meta TEXT,
+      active INTEGER NOT NULL DEFAULT 0, pos INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL
+    )`)
+    db.exec(`CREATE INDEX IF NOT EXISTS grade_versions_shot ON grade_versions(shot_id)`)
     db.exec(`CREATE TABLE IF NOT EXISTS grades (
       shot_id INTEGER PRIMARY KEY REFERENCES shots(id) ON DELETE CASCADE,
       recipe TEXT NOT NULL, meta TEXT, updated_at INTEGER NOT NULL
@@ -164,6 +172,93 @@ export class GradeService {
         .prepare('INSERT INTO grades (shot_id, recipe, meta, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(shot_id) DO UPDATE SET recipe = excluded.recipe, meta = excluded.meta, updated_at = excluded.updated_at')
         .run(shotId, JSON.stringify(rc), JSON.stringify({ ...meta, at: Date.now() }), Date.now())
     return this.get(shotId)
+  }
+
+  // ---- versions
+  private versionRows(shotId: number): { id: number; name: string; recipe: string; meta: string | null; active: number }[] {
+    return this.db.prepare('SELECT id, name, recipe, meta, active FROM grade_versions WHERE shot_id = ? ORDER BY pos, id').all(shotId) as { id: number; name: string; recipe: string; meta: string | null; active: number }[]
+  }
+  /** Copies the live edit (grades) into the active version's row. */
+  private syncActive(shotId: number): void {
+    const g = this.get(shotId)
+    this.db.prepare('UPDATE grade_versions SET recipe = ?, meta = ?, updated_at = ? WHERE shot_id = ? AND active = 1').run(JSON.stringify(g.recipe), g.meta ? JSON.stringify(g.meta) : null, Date.now(), shotId)
+  }
+  /** A photo's versions. Without any saved, it has one implicit version: its edit. */
+  versions(shotId: number): Version[] {
+    const rows = this.versionRows(shotId)
+    if (!rows.length) return [{ id: 0, name: 'Edit', active: true, edited: Object.keys(this.get(shotId).recipe).some((k) => k !== 'reason') }]
+    this.syncActive(shotId)
+    return this.versionRows(shotId).map((r) => ({ id: r.id, name: r.name, active: !!r.active, edited: Object.keys(JSON.parse(r.recipe)).some((k) => k !== 'reason') }))
+  }
+  /** The active version's name, or null while the photo has just its one edit. */
+  activeVersionName(shotId: number): string | null {
+    const r = this.db.prepare('SELECT name FROM grade_versions WHERE shot_id = ? AND active = 1').get(shotId) as { name: string } | undefined
+    return r?.name ?? null
+  }
+  /** Shot id -> number of versions, for photos with more than one (the filmstrip badge). */
+  versionCounts(): Record<number, number> {
+    const rows = this.db.prepare('SELECT shot_id, COUNT(*) AS n FROM grade_versions GROUP BY shot_id HAVING n > 1').all() as { shot_id: number; n: number }[]
+    return Object.fromEntries(rows.map((r) => [r.shot_id, r.n]))
+  }
+  /** New version (a copy of the current edit, or blank), made active. The first call also saves the existing edit as a version. */
+  addVersion(shotId: number, name: string, from: 'current' | 'blank'): { versions: Version[]; state: GradeState } {
+    const now = Date.now()
+    if (!this.versionRows(shotId).length) {
+      const g = this.get(shotId)
+      this.db.prepare('INSERT INTO grade_versions (shot_id, name, recipe, meta, active, pos, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?)').run(shotId, 'Edit', JSON.stringify(g.recipe), g.meta ? JSON.stringify(g.meta) : null, now)
+    }
+    this.syncActive(shotId)
+    const cur = this.get(shotId)
+    const rc = from === 'blank' ? {} : cur.recipe
+    const taken = new Set(this.versionRows(shotId).map((r) => r.name.toLowerCase()))
+    let nm = name.trim().slice(0, 40) || 'Version'
+    for (let i = 2; taken.has(nm.toLowerCase()); i++) nm = `${name.trim().slice(0, 36) || 'Version'} ${i}`
+    const pos = this.versionRows(shotId).length
+    this.db.prepare('UPDATE grade_versions SET active = 0 WHERE shot_id = ?').run(shotId)
+    this.db.prepare('INSERT INTO grade_versions (shot_id, name, recipe, meta, active, pos, updated_at) VALUES (?, ?, ?, NULL, 1, ?, ?)').run(shotId, nm, JSON.stringify(rc), pos, now)
+    const state = this.set(shotId, rc, { by: 'user' })
+    return { versions: this.versions(shotId), state }
+  }
+  /** Shows another version: the live edit is saved into its version first. */
+  switchVersion(shotId: number, vid: number): { versions: Version[]; state: GradeState } {
+    const row = this.db.prepare('SELECT recipe, meta FROM grade_versions WHERE shot_id = ? AND id = ?').get(shotId, vid) as { recipe: string; meta: string | null } | undefined
+    if (!row) throw new Error('No such version')
+    this.syncActive(shotId)
+    this.db.prepare('UPDATE grade_versions SET active = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE shot_id = ?').run(vid, shotId)
+    const meta = row.meta ? (JSON.parse(row.meta) as RecipeMeta) : null
+    const state = this.set(shotId, JSON.parse(row.recipe), { by: meta?.by ?? 'user', model: meta?.model })
+    return { versions: this.versions(shotId), state }
+  }
+  renameVersion(shotId: number, vid: number, name: string): Version[] {
+    const nm = name.trim().slice(0, 40)
+    if (!nm) throw new Error('Give the version a name')
+    if (vid === 0 && !this.versionRows(shotId).length) {
+      // Naming the only edit makes it a real version (so its export gets that name).
+      const g = this.get(shotId)
+      this.db.prepare('INSERT INTO grade_versions (shot_id, name, recipe, meta, active, pos, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?)').run(shotId, nm, JSON.stringify(g.recipe), g.meta ? JSON.stringify(g.meta) : null, Date.now())
+    } else this.db.prepare('UPDATE grade_versions SET name = ? WHERE shot_id = ? AND id = ?').run(nm, shotId, vid)
+    return this.versions(shotId)
+  }
+  /** Deletes a version (not the last one). Deleting the shown one shows the next. Its exported file stays. */
+  deleteVersion(shotId: number, vid: number): { versions: Version[]; state: GradeState } {
+    const rows = this.versionRows(shotId)
+    if (rows.length < 2) throw new Error('A photo keeps at least one version')
+    const row = rows.find((r) => r.id === vid)
+    if (!row) throw new Error('No such version')
+    if (row.active) {
+      const next = rows.find((r) => r.id !== vid)!
+      this.switchVersion(shotId, next.id)
+    }
+    this.db.prepare('DELETE FROM grade_versions WHERE shot_id = ? AND id = ?').run(shotId, vid)
+    if (this.versionRows(shotId).length === 1 && this.versionRows(shotId)[0].name === 'Edit') this.db.prepare('DELETE FROM grade_versions WHERE shot_id = ?').run(shotId)
+    return { versions: this.versions(shotId), state: this.get(shotId) }
+  }
+  /** Each version's recipe and name, for exporting them all. */
+  private versionRecipes(shotId: number): { name: string | null; recipe: Recipe }[] {
+    const rows = this.versionRows(shotId)
+    if (!rows.length) return [{ name: null, recipe: this.get(shotId).recipe }]
+    this.syncActive(shotId)
+    return this.versionRows(shotId).map((r) => ({ name: r.name, recipe: sanitize(JSON.parse(r.recipe)) }))
   }
 
   /** Ids of shots that have a grade, for the filmstrip's "edited" mark. */
@@ -295,10 +390,10 @@ export class GradeService {
   }
 
   /** Video export: the edit's colour baked into a 3D LUT, plus vignette and sharpening, through ffmpeg into Edited. */
-  exportVideo(shotId: number): GradeJob {
+  exportVideo(shotId: number, version?: { name: string | null; recipe: Recipe }): GradeJob {
     const job: GradeJob = { id: this.nextJob++, kind: 'export', total: 100, done: 0, failed: 0, errors: [], status: 'running', paths: [] }
     this.jobs.set(job.id, job)
-    void this.renderVideo(shotId, job)
+    void this.renderVideo(shotId, job, version)
       .then((dest) => {
         job.paths.push(dest)
         job.done = 100
@@ -313,18 +408,20 @@ export class GradeService {
     return job
   }
 
-  private async renderVideo(shotId: number, job: GradeJob): Promise<string> {
+  private async renderVideo(shotId: number, job: GradeJob, version?: { name: string | null; recipe: Recipe }): Promise<string> {
     const shot = this.lib.get(shotId)
     const src = this.files(shotId).video
     if (!shot || !src) throw new Error('Not a video')
     const info = await this.probe(src)
-    const rc = this.get(shotId).recipe
+    const rc = version?.recipe ?? this.get(shotId).recipe
+    const vname = version ? version.name : this.activeVersionName(shotId)
     const work = join(tmpdir(), 'shotdrop-video', randomUUID())
     mkdirSync(work, { recursive: true })
     const dir = join(dirname(src), EDITED_DIR)
     mkdirSync(dir, { recursive: true })
-    const dest = join(dir, `${shot.name}_edit.mp4`)
-    const part = join(dir, `.${randomUUID().slice(0, 8)}-${shot.name}_edit.mp4`)
+    const base = `${shot.name}_${vname ? safeName(vname) : 'edit'}`
+    const dest = join(dir, `${base}.mp4`)
+    const part = join(dir, `.${randomUUID().slice(0, 8)}-${base}.mp4`)
     try {
       writeFileSync(join(work, 'look.cube'), cubeLut(rc, 33, `${shot.name} edit`))
       // Filter graph (relative file names: ffmpeg runs inside the work folder, so Windows paths never need escaping).
@@ -370,6 +467,36 @@ export class GradeService {
     }
     this.registerEdit(shotId, dest)
     return dest
+  }
+
+  /** Exports every version of a photo to its own file (a job: one step per version). */
+  exportVersions(shotId: number, o: GradeExport): GradeJob {
+    const vs = this.versionRecipes(shotId)
+    if (this.source(shotId) === 'video') {
+      // Videos render one after another in one job; progress is the share of versions done.
+      const job: GradeJob = { id: this.nextJob++, kind: 'export', total: vs.length, done: 0, failed: 0, errors: [], status: 'running', paths: [] }
+      this.jobs.set(job.id, job)
+      void (async () => {
+        for (const v of vs) {
+          if (job.status !== 'running') break
+          const sub: GradeJob = { ...job, total: 100, done: 0, paths: [] }
+          try {
+            job.paths.push(await this.renderVideo(shotId, sub, v))
+          } catch (e) {
+            job.failed++
+            job.errors.push(`${v.name ?? 'Edit'}: ${(e as Error).message}`)
+          }
+          job.done++
+        }
+        if (job.status === 'running') job.status = 'done'
+        setTimeout(() => this.jobs.delete(job.id), 10 * 60_000).unref?.()
+      })()
+      return job
+    }
+    let i = 0
+    return this.startJob('export', vs.map(() => shotId), async (id, job) => {
+      job.paths.push(await this.saveEdit(id, o, vs[i++]))
+    })
   }
 
   /** A .cube LUT of a recipe's colour (for Premiere, Resolve, CapCut, monitors). */
@@ -581,18 +708,20 @@ export class GradeService {
   }
 
   /** Export into the session's Edited folder, as a tracked, synced file of the shot. Returns its path. */
-  async saveEdit(shotId: number, o: GradeExport): Promise<string> {
+  async saveEdit(shotId: number, o: GradeExport, version?: { name: string | null; recipe: Recipe }): Promise<string> {
     const shot = this.lib.get(shotId)
     const photo = this.lib.bestPreviewSource(shotId)
     if (!shot || !photo) throw new Error('Shot not found')
     const dir = join(dirname(photo.path), EDITED_DIR)
     mkdirSync(dir, { recursive: true })
-    const dest = join(dir, `${shot.name}_edit.${o.format === 'tiff' ? 'tif' : 'jpg'}`)
+    // One file per version: DSC_1234_edit.jpg for a photo's single edit, DSC_1234_Pop art.jpg for a named version.
+    const vname = version ? version.name : this.activeVersionName(shotId)
+    const dest = join(dir, `${shot.name}_${vname ? safeName(vname) : 'edit'}.${o.format === 'tiff' ? 'tif' : 'jpg'}`)
     // Render beside it, then swap in: sync or another program never sees a half-written file.
     // Hidden name with the real extension, so exiftool still knows the format.
     const part = join(dir, `.${randomUUID().slice(0, 8)}-${dest.split(sep).pop()}`)
     try {
-      await this.renderTo(shotId, o, part)
+      await this.renderTo(shotId, o, part, version?.recipe)
       renameSync(part, dest)
     } finally {
       rmSync(part, { force: true })
@@ -616,7 +745,7 @@ export class GradeService {
         name: dest.split(sep).pop()!,
         kind: 'edit',
         size,
-        hash: `edit:${shotId}:${extname(dest).slice(1)}`
+        hash: `edit:${shotId}:${dest.split(sep).pop()}`
       })
       this.hooks.editSaved(id, shotId, false)
     }
@@ -643,7 +772,8 @@ export class GradeService {
   }
 
   /** Full-resolution render of the shot's recipe through the CPU pipeline into `dest` (JPEG or 16-bit TIFF, sRGB). */
-  private async renderTo(shotId: number, o: GradeExport, dest: string): Promise<void> {
+  private async renderTo(shotId: number, o: GradeExport, dest: string, recipe?: Recipe): Promise<void> {
+    const rcAll = recipe ?? this.get(shotId).recipe
     const { raw, jpeg } = this.files(shotId)
     const tiff = o.format === 'tiff'
     // Linear source, as a reader of sample (pixel i, channel c).
@@ -661,7 +791,7 @@ export class GradeService {
       const lut = new Float32Array(256).map((_, i) => srgbToLinear(i / 255))
       read = (i, c) => lut[data[i * 3 + c]]
     } else throw new Error('Nothing to export')
-    const out = await pipeline(read, w, h, this.get(shotId).recipe, this.base(shotId), tiff)
+    const out = await pipeline(read, w, h, rcAll, this.base(shotId), tiff)
 
     // 16-bit raw input must be a Uint16Array: that's how sharp knows the depth.
     const img = sharp(tiff ? new Uint16Array(out.buffer, out.byteOffset, out.length / 2) : out, { raw: { width: w, height: h, channels: 3 } }).withIccProfile('srgb')
@@ -673,7 +803,7 @@ export class GradeService {
       await exiftool.write(dest, {}, args).catch(() => undefined)
     }
     // The edit travels with the file: a plain-words summary and the full recipe (to re-open or audit it later).
-    const rc = this.get(shotId).recipe
+    const rc = rcAll
     const note = `ShotDrop edit: ${summarize(rc).join('; ') || 'no changes'} | recipe ${JSON.stringify({ ...rc, reason: undefined })}`
     await exiftool.write(dest, { UserComment: note, 'XMP-xmp:CreatorTool': 'ShotDrop' } as never, ['-overwrite_original']).catch(() => undefined)
   }
@@ -864,4 +994,9 @@ function defaultFrame(duration: number): number {
 function fmtTime(t: number): string {
   const m = Math.floor(t / 60), s = t - m * 60
   return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}`
+}
+
+/** A version name as part of a file name (Windows-safe). */
+function safeName(name: string): string {
+  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40) || 'version'
 }

@@ -129,6 +129,8 @@ export default function App() {
   const lib = useLibrary(onArrival)
   /** Photos with a saved edit (the Edit filmstrip's Edited / Not edited filters). */
   const [editedIds, setEditedIds] = useState<Set<number>>(new Set())
+  /** Shot id -> number of versions (when more than one): the filmstrip badge. */
+  const [versionCounts, setVersionCounts] = useState<Record<number, number>>({})
   const onEdited = useCallback((id: number, edited: boolean) => {
     setEditedIds((s) => {
       if (s.has(id) === edited) return s
@@ -156,7 +158,10 @@ export default function App() {
   const visible = useMemo(() => applyFilter(lib.shots, filter, session, source, cull, editedIds), [lib.shots, filter, session, source, cull, editedIds])
   const scoped = useMemo(() => applyFilter(lib.shots, 'all', session, source, cull), [lib.shots, session, source, cull])
   useEffect(() => {
-    if (view === 'edit') api.edited().then((ids) => setEditedIds(new Set(ids))).catch(() => undefined)
+    if (view === 'edit') {
+      api.edited().then((ids) => setEditedIds(new Set(ids))).catch(() => undefined)
+      api.versionCounts().then(setVersionCounts).catch(() => undefined)
+    }
     // Edited / Not edited only exist in Edit: other views go back to everything.
     else setFilter((f) => (f === 'edited' || f === 'unedited' ? 'all' : f))
   }, [view])
@@ -382,11 +387,11 @@ export default function App() {
                 )
               ) : view === 'edit' ? (
                 <>
-                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} mobile={mobile} onClose={() => setView('loupe')} sessionShots={selected ? lib.shots.filter((s) => s.session === selected.session) : []} chosenShots={chosen} onFlag={(flag) => patchSelected({ flag })} />
+                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} mobile={mobile} onClose={() => setView('loupe')} sessionShots={selected ? lib.shots.filter((s) => s.session === selected.session) : []} chosenShots={chosen} onFlag={(flag) => patchSelected({ flag })} onVersions={(id, n) => setVersionCounts((c) => ({ ...c, [id]: n }))} />
                   {!mobile && (
                     <>
                       <StripBar shots={scoped} edited={editedIds} filter={filter} onFilter={setFilter} chosen={compareIds} onChosen={setCompareIds} shown={visible} onPatch={(ids, p) => void lib.patch(ids, p)} />
-                      <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} chosen={compareIds} onChosen={setCompareIds} />
+                      <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} chosen={compareIds} onChosen={setCompareIds} versions={versionCounts} />
                     </>
                   )}
                 </>
