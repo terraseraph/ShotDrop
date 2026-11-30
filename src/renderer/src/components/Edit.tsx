@@ -141,6 +141,27 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [look, setLook] = useState(() => store.get(LOOK_KEY, DEFAULT_LOOK))
   const [consent, setConsent] = useState<null | { provider: string; resolve: (ok: boolean) => void }>(null)
   const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg')
+  /** The top bar's Export menu (format, Save as, copy / paste settings, batch). */
+  const [exportMenu, setExportMenu] = useState(false)
+  const exportWrap = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!exportMenu) return
+    const off = (e: PointerEvent): void => {
+      if (!exportWrap.current?.contains(e.target as Node)) setExportMenu(false)
+    }
+    const esc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.stopImmediatePropagation()
+        setExportMenu(false)
+      }
+    }
+    window.addEventListener('pointerdown', off)
+    window.addEventListener('keydown', esc, true)
+    return () => {
+      window.removeEventListener('pointerdown', off)
+      window.removeEventListener('keydown', esc, true)
+    }
+  }, [exportMenu])
   const shotId = shot?.id ?? null
   const idRef = useRef(shotId)
   idRef.current = shotId
@@ -1097,6 +1118,34 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             <button className="ed-mini" onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></svg>
             </button>
+            <div className="ed-export-wrap" ref={exportWrap}>
+              <div className="ed-export-split">
+                <button className="ed-export-go" disabled={!work || !!busy} onClick={() => void runExport()} title={`Export ${format === 'jpeg' ? 'JPEG' : '16-bit TIFF'} into this session's Edited folder (synced)`}>
+                  {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : <>Export <em>{format === 'jpeg' ? 'JPEG' : 'TIFF'}</em></>}
+                </button>
+                <button className={`ed-export-more ${exportMenu ? 'on' : ''}`} onClick={() => setExportMenu((v) => !v)} aria-expanded={exportMenu} aria-label="Export options" title="Format, Save as, copy / paste settings, batch">
+                  <Icon name="chevron" size={12} />
+                </button>
+              </div>
+              <AnimatePresence>
+                {exportMenu && (
+                  <motion.div className="ed-export-menu" role="menu" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.12 }}>
+                    <div className="seg ed-export-fmt" role="radiogroup" aria-label="Export format">
+                      <button role="radio" aria-checked={format === 'jpeg'} className={format === 'jpeg' ? 'on' : ''} onClick={() => setFormat('jpeg')}>JPEG</button>
+                      <button role="radio" aria-checked={format === 'tiff'} className={format === 'tiff' ? 'on' : ''} onClick={() => setFormat('tiff')} title="16-bit TIFF, for further editing">TIFF 16</button>
+                    </div>
+                    <button role="menuitem" disabled={!work || !!busy} onClick={() => (setExportMenu(false), void runSaveAs())}>
+                      {desktop ? 'Save as…' : 'Download'} <span className="ed-menu-note">{format === 'jpeg' ? 'JPEG' : 'TIFF'}, anywhere you choose</span>
+                    </button>
+                    <div className="ed-menu-sep" />
+                    <button role="menuitem" onClick={() => (setExportMenu(false), copySettings())}>Copy settings <span className="key">Ctrl+Shift+C</span></button>
+                    <button role="menuitem" onClick={() => (setExportMenu(false), pasteSettings())}>Paste settings <span className="key">Ctrl+Shift+V</span></button>
+                    <div className="ed-menu-sep" />
+                    <button role="menuitem" onClick={() => (setExportMenu(false), setTool('export'))}>Batch apply / export… <span className="ed-menu-note">more photos</span></button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
             <div className="ed-save-wrap">
               <button className={`ed-mini ${presetName !== null ? 'on' : ''}`} onClick={() => setPresetName((n) => (n === null ? '' : null))} disabled={!edited} title="Save this edit as a preset (Looks › My looks)">
                 <Icon name="plus" size={12} /> Save preset
