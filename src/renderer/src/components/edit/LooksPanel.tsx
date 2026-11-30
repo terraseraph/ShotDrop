@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { prepare, sanitize, withLook, type Base, type Recipe } from '@shared/grade'
-import { LOOKS, TONES, type Look, type Tone } from '@shared/looks'
+import { LOOKS, LOOK_GROUPS, TONES, type Look, type Tone } from '@shared/looks'
 import type { Preset } from '../../api'
 import { GradeGL, shrinkWorking, type Working } from '../../grade/gl'
 import { Icon } from '../Icon'
@@ -58,10 +58,11 @@ export function LooksPanel(p: Props) {
 
   const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
-  const boudoir = byGroup('boudoir'), colour = byGroup('colour'), bold = byGroup('bold'), mood = byGroup('mood'), soft = byGroup('soft'), mono = byGroup('mono')
+  const sections = LOOK_GROUPS.map((g) => ({ ...g, cards: byGroup(g.id) }))
   const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id, full: x.full, sub: x.full ? (x.recipe.local || x.recipe.spots || x.recipe.strokes ? 'The whole edit, with local edits' : 'The whole edit') : undefined }))
   const tones: Card[] = TONES.map((t) => ({ id: `tone-${t.id}`, name: t.name, recipe: toneRecipe(t), swatch: t.swatch }))
-  const looks = [...ai, ...boudoir, ...colour, ...bold, ...mood, ...soft, ...mono, ...mine]
+  const looks = [...ai, ...sections.flatMap((g) => g.cards), ...mine]
+  const jump = (id: string): void => document.getElementById(`lk-sec-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: c.full ? sanitize({ ...c.recipe, local: c.recipe.local ?? p.recipe.local, spots: c.recipe.spots ?? p.recipe.spots, strokes: c.recipe.strokes ?? p.recipe.strokes }) : lookRecipe(c.recipe) }))]
   const key = JSON.stringify(renders.map((r) => [r.id, r.recipe]))
   const renderOf = new Map(renders.map((r) => [r.id, r.recipe]))
@@ -156,6 +157,12 @@ export function LooksPanel(p: Props) {
           </motion.section>
         )}
       </AnimatePresence>
+      <nav className="lk-jump" aria-label="Look groups">
+        {sections.map((g) => (
+          <button key={g.id} onClick={() => jump(g.id)}>{g.title}</button>
+        ))}
+        {mine.length > 0 && <button onClick={() => jump('mine')}>My looks</button>}
+      </nav>
       <section className="lk-sec">
         <div className="lk-h">
           <span>Suggested for this photo</span>
@@ -183,37 +190,14 @@ export function LooksPanel(p: Props) {
         {grid(tones, 'tones')}
       </section>
 
-      <section className="lk-sec">
-        <div className="lk-h"><span>Boudoir</span><span className="lk-note">complete presets: light, tone, skin, mood</span></div>
-        {grid(boudoir)}
-      </section>
+      {sections.map((g) => (
+        <section key={g.id} className="lk-sec" id={`lk-sec-${g.id}`}>
+          <div className="lk-h"><span>{g.title}</span>{g.note && <span className="lk-note">{g.note}</span>}</div>
+          {grid(g.cards)}
+        </section>
+      ))}
 
-      <section className="lk-sec">
-        <div className="lk-h"><span>Colourful</span></div>
-        {grid(colour)}
-      </section>
-
-      <section className="lk-sec">
-        <div className="lk-h"><span>Bold &amp; stylised</span><span className="lk-note">neon, cyberpunk, false colour</span></div>
-        {grid(bold)}
-      </section>
-
-      <section className="lk-sec">
-        <div className="lk-h"><span>Light &amp; mood</span><span className="lk-note">tone, contrast, tonal focus</span></div>
-        {grid(mood)}
-      </section>
-
-      <section className="lk-sec">
-        <div className="lk-h"><span>Soft &amp; film</span></div>
-        {grid(soft)}
-      </section>
-
-      <section className="lk-sec">
-        <div className="lk-h"><span>Black &amp; white</span></div>
-        {grid(mono)}
-      </section>
-
-      <section className="lk-sec">
+      <section className="lk-sec" id="lk-sec-mine">
         <div className="lk-h">
           <span>My looks</span>
           {naming === null && (

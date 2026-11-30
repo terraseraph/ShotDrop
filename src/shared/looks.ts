@@ -3,7 +3,23 @@
 // withLook in grade.ts). Tuned on warm, intimate indoor portraits.
 import type { Recipe } from './grade'
 
-export interface Look { id: string; name: string; description: string; recipe: Recipe; group: 'boudoir' | 'colour' | 'bold' | 'mood' | 'soft' | 'mono' }
+export interface Look { id: string; name: string; description: string; recipe: Recipe; group: LookGroup }
+export type LookGroup = 'boudoir' | 'portrait' | 'pinup' | 'fantasy' | 'cinema' | 'mood' | 'colour' | 'bold' | 'vintage' | 'soft' | 'mono'
+
+/** The Looks tab's sections, in order. */
+export const LOOK_GROUPS: { id: LookGroup; title: string; note?: string }[] = [
+  { id: 'boudoir', title: 'Boudoir', note: 'complete presets: light, tone, skin, mood' },
+  { id: 'portrait', title: 'Portrait' },
+  { id: 'pinup', title: 'Pin-up & glamour' },
+  { id: 'fantasy', title: 'Fantasy' },
+  { id: 'cinema', title: 'Cinematic' },
+  { id: 'mood', title: 'Light & mood', note: 'tone, contrast, tonal focus' },
+  { id: 'colour', title: 'Colourful' },
+  { id: 'bold', title: 'Bold & stylised', note: 'neon, cyberpunk, false colour' },
+  { id: 'vintage', title: 'Vintage' },
+  { id: 'soft', title: 'Soft & film' },
+  { id: 'mono', title: 'Black & white' }
+]
 
 export const LOOKS: Look[] = [
   { id: 'natural', group: 'soft', name: 'Natural', description: 'Just your corrections, no style', recipe: {} },
@@ -526,7 +542,43 @@ export const LOOKS: Look[] = [
     name: 'Warm Sepia',
     description: 'Toned, vintage mono',
     recipe: { saturation: -100, contrast: 10, blacks: 10, grade: { shadows: { hue: 30, sat: 25 }, midtones: { hue: 35, sat: 20 }, highlights: { hue: 45, sat: 15 } } }
-  }
+  },
+  // ---- portrait
+  { id: 'portrait-classic', group: 'portrait', name: 'Classic Portrait', description: 'Timeless, natural, gently polished', recipe: { contrast: 8, highlights: -20, shadows: 12, clarity: -5, vibrance: 10, sharpen: 15, hsl: { orange: { s: -5, l: 6 } }, vignette: { amount: -15, midpoint: 50, feather: 65 } } },
+  { id: 'portrait-beauty', group: 'portrait', name: 'Soft Beauty', description: 'Smooth skin, luminous and soft', recipe: { contrast: -12, highlights: -25, shadows: 20, clarity: -25, glow: 12, hsl: { orange: { s: -8, l: 10 }, red: { s: -8 } }, curve: [[0, 0.05], [0.5, 0.53], [1, 0.98]] } },
+  { id: 'portrait-rembrandt', group: 'portrait', name: 'Rembrandt', description: 'Painterly side light, deep shadow', recipe: { contrast: 25, highlights: -15, shadows: -30, blacks: -25, clarity: 10, saturation: -10, grade: { shadows: { hue: 30, sat: 10 }, highlights: { hue: 40, sat: 12 } }, focus: { range: 'highlights', darken: 40, desat: 20 }, vignette: { amount: -40, midpoint: 40, feather: 60 } } },
+  { id: 'portrait-editorial', group: 'portrait', name: 'Editorial', description: 'Magazine crisp, muted colour', recipe: { contrast: 20, highlights: -10, whites: 10, blacks: -10, clarity: 12, saturation: -20, vibrance: 10, sharpen: 20, hsl: { orange: { s: -10 } }, grade: { shadows: { hue: 210, sat: 6 } } } },
+  { id: 'portrait-studio', group: 'portrait', name: 'Studio Clean', description: 'Bright, neutral, sharp', recipe: { contrast: 12, highlights: -10, whites: 15, blacks: -8, clarity: 5, vibrance: 8, saturation: -5, sharpen: 15 } },
+  { id: 'portrait-window', group: 'portrait', name: 'Window Light', description: 'Soft daylight, gentle fade', recipe: { temp: 5, contrast: -5, highlights: -30, shadows: 15, clarity: -8, vibrance: 8, grade: { shadows: { hue: 210, sat: 6 }, highlights: { hue: 45, sat: 8 } }, curve: [[0, 0.05], [1, 0.98]] } },
+
+  // ---- pin-up & glamour
+  { id: 'pinup-retro', group: 'pinup', name: 'Retro Pin-up', description: '50s colour: red lips, aqua, warm skin', recipe: { temp: 10, tint: 6, contrast: 15, vibrance: 20, saturation: 10, glow: 15, hsl: { red: { h: -5, s: 30 }, orange: { s: -5, l: 8 }, aqua: { s: 20 }, blue: { s: 15 } }, grade: { shadows: { hue: 200, sat: 10 }, highlights: { hue: 45, sat: 15 } }, curve: [[0, 0.05], [1, 0.96]], vignette: { amount: -20, midpoint: 50, feather: 65 } } },
+  { id: 'pinup-technicolor', group: 'pinup', name: 'Technicolor', description: 'Saturated three-strip colour', recipe: { contrast: 25, saturation: 25, vibrance: 15, clarity: 5, hsl: { red: { s: 35 }, green: { h: 15, s: 20 }, blue: { s: 30 }, yellow: { s: 15 } }, grade: { shadows: { hue: 200, sat: 12 } }, curve: [[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]] } },
+  { id: 'pinup-kodachrome', group: 'pinup', name: 'Kodachrome', description: 'Rich reds, deep blues, warm film', recipe: { temp: 8, contrast: 18, saturation: 15, hsl: { red: { s: 25, l: -5 }, yellow: { h: -5, s: 10 }, blue: { h: -10, s: 20 }, green: { s: -10 } }, grade: { shadows: { hue: 220, sat: 10 }, highlights: { hue: 35, sat: 10 } }, curve: [[0, 0.02], [0.5, 0.5], [1, 0.97]] } },
+  { id: 'pinup-hollywood', group: 'pinup', name: 'Hollywood Glamour', description: 'Silver-screen black and white glow', recipe: { saturation: -100, contrast: 20, highlights: -10, shadows: -15, whites: 10, glow: 40, clarity: -20, grade: { highlights: { hue: 40, sat: 8 } }, curve: [[0, 0], [0.25, 0.2], [0.75, 0.8], [1, 1]], vignette: { amount: -35, midpoint: 45, feather: 60 } } },
+  { id: 'pinup-pastel', group: 'pinup', name: 'Pastel Pin-up', description: 'Candy pastels, lifted and soft', recipe: { contrast: -15, shadows: 25, blacks: 25, saturation: -10, vibrance: 15, glow: 15, hsl: { red: { s: -10, l: 10 }, magenta: { s: 15, l: 10 }, aqua: { s: 20, l: 10 } }, curve: [[0, 0.1], [0.5, 0.55], [1, 1]] } },
+
+  // ---- fantasy
+  { id: 'fantasy-ethereal', group: 'fantasy', name: 'Ethereal', description: 'Glowing, airy, otherworldly', recipe: { temp: -4, tint: 8, contrast: -20, highlights: -15, shadows: 25, whites: 10, clarity: -30, glow: 45, saturation: -15, grade: { midtones: { hue: 300, sat: 6 }, highlights: { hue: 200, sat: 10 } }, curve: [[0, 0.1], [1, 1]] } },
+  { id: 'fantasy-dark', group: 'fantasy', name: 'Dark Fantasy', description: 'Grim, cold, moonlit drama', recipe: { temp: -10, contrast: 30, shadows: -30, blacks: -30, clarity: 20, saturation: -25, glow: 15, hsl: { green: { h: 20, s: -10 }, orange: { s: -15 } }, grade: { shadows: { hue: 200, sat: 30 }, highlights: { hue: 40, sat: 15 } }, focus: { range: 'highlights', darken: 45, desat: 35 }, vignette: { amount: -45, midpoint: 40, feather: 55 } } },
+  { id: 'fantasy-forest', group: 'fantasy', name: 'Enchanted Forest', description: 'Emerald shadows, golden light', recipe: { temp: -5, tint: -8, contrast: 10, vibrance: 25, glow: 30, hsl: { green: { h: 20, s: 30, l: -10 }, yellow: { h: 20, s: 10 }, aqua: { s: 20 }, orange: { l: 6 } }, grade: { shadows: { hue: 160, sat: 25 }, highlights: { hue: 50, sat: 20 } }, vignette: { amount: -25, midpoint: 50, feather: 65 } } },
+  { id: 'fantasy-fairy', group: 'fantasy', name: 'Fairy Glow', description: 'Pink and violet shimmer', recipe: { temp: 5, tint: 10, contrast: -15, shadows: 20, clarity: -25, glow: 50, vibrance: 15, hsl: { magenta: { s: 20 }, purple: { s: 20 } }, grade: { shadows: { hue: 260, sat: 15 }, highlights: { hue: 330, sat: 12 } }, curve: [[0, 0.08], [0.5, 0.55], [1, 1]] } },
+  { id: 'fantasy-gothic', group: 'fantasy', name: 'Gothic', description: 'Desaturated, blood-red accents', recipe: { temp: -15, tint: 10, contrast: 30, saturation: -40, shadows: -25, blacks: -25, clarity: 15, hsl: { red: { s: 60, l: -10 } }, grade: { shadows: { hue: 260, sat: 25 }, highlights: { hue: 200, sat: 6 } }, vignette: { amount: -45, midpoint: 40, feather: 55 } } },
+  { id: 'fantasy-dream', group: 'fantasy', name: 'Dreamscape', description: 'Shifted, surreal colour', recipe: { tint: 12, contrast: -10, vibrance: 30, glow: 35, hsl: { blue: { h: 30 }, green: { h: 60 }, yellow: { h: -20 } }, grade: { shadows: { hue: 260, sat: 30 }, highlights: { hue: 30, sat: 20 } }, curve: [[0, 0.08], [1, 1]] } },
+
+  // ---- cinematic
+  { id: 'cine-blockbuster', group: 'cinema', name: 'Blockbuster', description: 'Teal shadows, warm skin, punch', recipe: { temp: -5, contrast: 25, highlights: -20, shadows: -10, blacks: -15, vibrance: 10, saturation: -5, clarity: 10, hsl: { orange: { s: 15, l: 5 }, aqua: { h: 10, s: 25 }, blue: { h: -15, s: 20 } }, grade: { shadows: { hue: 195, sat: 35 }, highlights: { hue: 35, sat: 25 } }, vignette: { amount: -25, midpoint: 50, feather: 65 } } },
+  { id: 'cine-bleach', group: 'cinema', name: 'Bleach Bypass', description: 'Harsh, silvery, low colour', recipe: { contrast: 40, saturation: -55, clarity: 25, highlights: -15, blacks: -20, sharpen: 20, curve: [[0, 0], [0.25, 0.18], [0.75, 0.84], [1, 1]], vignette: { amount: -30, midpoint: 50, feather: 65 } } },
+  { id: 'cine-desert', group: 'cinema', name: 'Desert Heat', description: 'Sun-baked amber, faded blue', recipe: { temp: 30, contrast: 15, highlights: -20, saturation: 5, glow: 10, hsl: { orange: { s: 20 }, yellow: { h: -15, s: 10 }, blue: { s: -40 } }, grade: { shadows: { hue: 20, sat: 15 }, highlights: { hue: 35, sat: 30 } }, curve: [[0, 0.06], [1, 0.97]] } },
+  { id: 'cine-nordic', group: 'cinema', name: 'Nordic Cold', description: 'Icy, quiet, desaturated', recipe: { temp: -30, contrast: 10, saturation: -30, highlights: -10, shadows: 10, clarity: 5, hsl: { orange: { s: -20 }, blue: { s: 10 } }, grade: { shadows: { hue: 210, sat: 20 }, highlights: { hue: 195, sat: 8 } }, curve: [[0, 0.06], [1, 0.98]] } },
+  { id: 'cine-night', group: 'cinema', name: 'Night City', description: 'Sodium orange against cyan', recipe: { temp: -20, tint: 10, contrast: 25, blacks: -20, vibrance: 30, glow: 35, hsl: { orange: { h: -10, s: 25 }, aqua: { s: 35 }, blue: { s: 30 } }, grade: { shadows: { hue: 220, sat: 35 }, highlights: { hue: 30, sat: 25 } }, vignette: { amount: -30, midpoint: 50, feather: 65 } } },
+
+  // ---- vintage
+  { id: 'vintage-polaroid', group: 'vintage', name: 'Polaroid', description: 'Instant film: soft, cyan-cast, faded', recipe: { temp: 12, tint: -6, contrast: -15, blacks: 25, whites: -15, saturation: -15, hsl: { green: { h: -10 }, aqua: { h: -10 } }, grade: { shadows: { hue: 190, sat: 15 }, highlights: { hue: 50, sat: 15 } }, curve: [[0, 0.12], [0.5, 0.52], [1, 0.9]], vignette: { amount: -25, midpoint: 50, feather: 65 } } },
+  { id: 'vintage-70s', group: 'vintage', name: '70s Film', description: 'Warm, amber, nostalgic', recipe: { temp: 20, tint: 8, contrast: 5, saturation: -10, glow: 10, hsl: { orange: { s: 15 }, yellow: { h: -10, s: 15 }, green: { h: -20, s: -20 }, blue: { s: -30 } }, grade: { shadows: { hue: 30, sat: 20 }, highlights: { hue: 45, sat: 20 } }, curve: [[0, 0.08], [1, 0.94]] } },
+  { id: 'vintage-faded', group: 'vintage', name: 'Faded Print', description: 'Old photo-album wash', recipe: { contrast: -20, blacks: 30, whites: -20, saturation: -25, grade: { shadows: { hue: 220, sat: 10 }, highlights: { hue: 40, sat: 10 } }, curve: [[0, 0.14], [0.5, 0.5], [1, 0.9]] } },
+  { id: 'vintage-cross', group: 'vintage', name: 'Cross Process', description: 'Yellow-green highlights, cyan shadows', recipe: { tint: -10, contrast: 20, saturation: 15, hsl: { blue: { s: -20 }, yellow: { h: -10, s: 20 }, green: { h: 20, s: 15 } }, grade: { shadows: { hue: 180, sat: 30 }, highlights: { hue: 60, sat: 30 } }, curve: [[0, 0], [0.25, 0.2], [0.75, 0.82], [1, 1]] } },
+  { id: 'vintage-lomo', group: 'vintage', name: 'Lomo', description: 'Punchy colour, heavy vignette', recipe: { contrast: 30, saturation: 25, vibrance: 10, clarity: 10, hsl: { red: { s: 15 }, blue: { s: 20 } }, grade: { shadows: { hue: 230, sat: 20 }, highlights: { hue: 50, sat: 15 } }, curve: [[0, 0], [0.25, 0.18], [0.75, 0.82], [1, 1]], vignette: { amount: -60, midpoint: 35, feather: 55 } } }
 ]
 
 /** Colour (white balance) suggestions: a shift on top of the photo's corrected white balance, kept when looks change. */
