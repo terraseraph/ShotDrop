@@ -14,6 +14,7 @@ import { LOOKS, TONES, type Tone } from '@shared/looks'
 import { DEFAULT_KIND, EditsPanel, SaveKind, type PresetKind } from './edit/EditsPanel'
 import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from './edit/Retouch'
 import { Bulk } from './edit/Bulk'
+import { MiniMap } from './edit/MiniMap'
 import './Edit.css'
 import './edit/Editor.css'
 
@@ -1275,6 +1276,18 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             </div>
           )}
           {hist && showHist && !before && !splitOn && <EditHistogram {...hist} />}
+          {zoom.s > 1 && work && stage.current && (
+            <MiniMap
+              source={canvas.current}
+              version={hist}
+              w={work.width}
+              h={work.height}
+              stageW={stage.current.clientWidth}
+              stageH={stage.current.clientHeight}
+              zoom={zoom}
+              onPan={(x, y) => setZoom((z) => clampZoom({ ...z, x, y }))}
+            />
+          )}
           <div className="ed-canvas-actions" onPointerDown={(e) => e.stopPropagation()}>
             {work && !splitOn && (
               <span className="ed-zoom" role="group" aria-label="Zoom">
