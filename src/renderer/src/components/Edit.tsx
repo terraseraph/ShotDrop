@@ -3,11 +3,12 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { Shot } from '@shared/types'
 import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, prepare, sanitize, withLook, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
 import { api, desktop, isRemote, type AiState, type Preset } from '../api'
-import { GradeGL, parseWorking, type Working } from '../grade/gl'
+import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from '../grade/gl'
 import { Icon } from './Icon'
 import { Slider } from './edit/Slider'
-import { LooksPanel, type AiLook } from './edit/LooksPanel'
-import { RetouchOverlay, RetouchPanel, type Adding, type Sel } from './edit/Retouch'
+import { LooksPanel, type AiLook, type WB } from './edit/LooksPanel'
+import { TONES, type Tone } from '@shared/looks'
+import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from './edit/Retouch'
 import './Edit.css'
 
 interface Props {
@@ -79,10 +80,22 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
   const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | 'retouch' | null>(null)
   const [tab, setTabState] = useState<Tab>(() => (['looks', 'adjust', 'retouch'].includes(store.get(TAB_KEY, '')) ? (store.get(TAB_KEY, 'adjust') as Tab) : 'adjust'))
   const [applied, setApplied] = useState<string | null>(null)
+  // White balance bookkeeping for looks: the photo's corrected WB, the applied look's shift, and the colour (tone) shift.
+  const [wb, setWb] = useState<WB>({ temp: 0, tint: 0 })
+  const [lookShift, setLookShift] = useState<WB>({ temp: 0, tint: 0 })
+  const [tone, setTone] = useState<Tone>(TONES[0])
+  const resetLook = (r: Recipe): void => {
+    setWb({ temp: r.temp ?? 0, tint: r.tint ?? 0 })
+    setLookShift({ temp: 0, tint: 0 })
+    setTone(TONES[0])
+    setApplied(null)
+  }
   const [presets, setPresets] = useState<Preset[]>([])
   const [aiLooks, setAiLooks] = useState<AiLook[]>([])
   const [sel, setSel] = useState<Sel>(null)
   const [adding, setAdding] = useState<Adding>(null)
+  const [brush, setBrush] = useState<Brush>({ size: 3, strength: 30, soft: 60 })
+  const [maskVer, setMaskVer] = useState(0)
   const setTab = (t: Tab): void => {
     setTabState(t)
     store.set(TAB_KEY, t)
@@ -147,6 +160,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
         if (ctl.signal.aborted) return
         setRecipe(g.recipe)
         setMeta(g.meta)
+        resetLook(g.recipe)
         const gl = glRef.current
         if (gl) {
           gl.setImage(w)
@@ -172,7 +186,26 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
     glRef.current.draw(prepared)
     const t = setTimeout(() => glRef.current && setHist(glRef.current.histogram()), 120)
     return () => clearTimeout(t)
-  }, [prepared, work])
+  }, [prepared, work, maskVer])
+
+  // Dodge & burn: rasterise the strokes into the mask texture whenever they change.
+  const strokesKey = JSON.stringify(recipe.strokes ?? [])
+  useEffect(() => {
+    if (!work || !glRef.current) return
+    let live = true
+    void strokeMask(recipe.strokes, work.width, work.height).then((m) => {
+      if (!live || !glRef.current) return
+      glRef.current.setMask(m)
+      setMaskVer((v) => v + 1)
+    })
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [strokesKey, work])
+
+  // Reads the working image for heal source search.
+  const sampler = useMemo(() => (work ? { sample: workingSampler(work), w: work.width, h: work.height } : null), [work])
 
   const persist = useCallback(
     (rc: Recipe) => {
@@ -202,7 +235,12 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
     },
     [persist]
   )
-  const setNum = (k: keyof Recipe, v: number): void => update((r) => ({ ...r, [k]: v }))
+  const setNum = (k: keyof Recipe, v: number): void => {
+    // Moving Temp or Tint by hand redefines the corrected white balance under any look or colour shift.
+    if (k === 'temp') setWb((w) => ({ ...w, temp: v - lookShift.temp - tone.temp }))
+    if (k === 'tint') setWb((w) => ({ ...w, tint: v - lookShift.tint - tone.tint }))
+    update((r) => ({ ...r, [k]: v }))
+  }
   const setHsl = (b: HslBand, ch: 'h' | 's' | 'l', v: number): void => update((r) => ({ ...r, hsl: { ...r.hsl, [b]: { ...r.hsl?.[b], [ch]: v } } }))
   const setWheel = (w: 'shadows' | 'midtones' | 'highlights', p: Partial<Wheel>): void =>
     update((r) => ({ ...r, grade: { ...r.grade, [w]: { hue: 30, sat: 0, ...r.grade?.[w], ...p } } }))
@@ -258,8 +296,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
 
   const runLooks = (): Promise<void> => withAi('looks', (m) => api.aiLooks(shotId!, { model: m }), (r) => setAiLooks(r.looks))
 
-  const runRetouch = (note: string): Promise<void> =>
-    withAi('retouch', (m) => api.aiRetouch(shotId!, { model: m, note }), (g) => {
+  const runRetouch = (note: string, passes: number): Promise<void> =>
+    withAi('retouch', (m) => api.aiRetouch(shotId!, { model: m, note, look, passes }), (g) => {
       clearTimeout(saveTimer.current)
       setRecipe(g.recipe)
       setMeta(g.meta)
@@ -269,7 +307,13 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
 
   const applyLook = (id: string, look: Recipe): void => {
     setApplied(id)
-    update((r) => withLook(r, look))
+    setLookShift({ temp: look.temp ?? 0, tint: look.tint ?? 0 })
+    update((r) => withLook(r, { ...look, temp: (look.temp ?? 0) + tone.temp, tint: (look.tint ?? 0) + tone.tint }, wb))
+  }
+
+  const applyTone = (t: Tone): void => {
+    setTone(t)
+    update((r) => ({ ...r, temp: wb.temp + lookShift.temp + t.temp, tint: wb.tint + lookShift.tint + t.tint }))
   }
 
   const runAi = async (): Promise<void> => {
@@ -283,6 +327,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
       const g = await api.aiGrade(id, { model: m.id, look })
       if (idRef.current !== id) return
       clearTimeout(saveTimer.current)
+      resetLook(g.recipe)
       setRecipe(g.recipe)
       setMeta(g.meta)
       onEdited(id, true)
@@ -301,6 +346,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
       const g = await api.autoGrade(id)
       if (idRef.current !== id) return
       clearTimeout(saveTimer.current)
+      resetLook(g.recipe)
       setRecipe(g.recipe)
       setMeta(g.meta)
       onEdited(id, true)
@@ -314,7 +360,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
   const reset = (): void => {
     setRecipe({})
     persist({})
-    setApplied(null)
+    resetLook({})
     setSel(null)
   }
 
@@ -431,7 +477,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
           {before && work && <span className="badge chipx edit-before">Before</span>}
           {hist && !before && !splitOn && <EditHistogram {...hist} />}
           {tab === 'retouch' && work && !before && !splitOn && (
-            <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} />
+            <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} brush={brush} sampler={sampler} />
           )}
           {work && (
             <button
@@ -508,6 +554,10 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
               aiLooks={aiLooks}
               aiBusy={busy === 'looks'}
               aiReady={!!work && !!ai?.models.length}
+              wb={wb}
+              lookShift={lookShift}
+              tone={tone.id}
+              onTone={applyTone}
               onApply={applyLook}
               onSuggest={() => void runLooks()}
               onSave={(name) =>
@@ -528,6 +578,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
         {tab === 'retouch' && (
           <div className="ep-scroll">
             <RetouchPanel
+              brush={brush}
+              setBrush={setBrush}
+              sampler={sampler}
               recipe={recipe}
               update={update}
               sel={sel}
@@ -537,7 +590,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
               aiReady={!!work && !!ai?.models.length}
               aiBusy={busy === 'retouch'}
               reason={recipe.reason && meta?.by === 'ai' ? recipe.reason : null}
-              onAi={(note) => void runRetouch(note)}
+              onAi={(note, passes) => void runRetouch(note, passes)}
             />
           </div>
         )}

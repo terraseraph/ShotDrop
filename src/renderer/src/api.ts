@@ -183,7 +183,7 @@ export const api = {
   gradeDownloadUrl: (id: number, format: 'jpeg' | 'tiff') => withKey(`${base}/api/shots/${id}/grade/download?format=${format}`),
   edited: () => req<number[]>('GET', '/api/grade/edited'),
   aiLooks: (id: number, b: { model?: string }) => req<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }>('POST', `/api/shots/${id}/grade/ai-looks`, b),
-  aiRetouch: (id: number, b: { model?: string; note?: string }) => req<GradeState>('POST', `/api/shots/${id}/grade/ai-retouch`, b),
+  aiRetouch: (id: number, b: { model?: string; note?: string; look?: string; passes?: number }) => req<GradeState & { passes: number }>('POST', `/api/shots/${id}/grade/ai-retouch`, b),
   presets: () => req<Preset[]>('GET', '/api/grade/presets'),
   addPreset: (name: string, recipe: Recipe) => req<Preset>('POST', '/api/grade/presets', { name, recipe }),
   deletePreset: (pid: number) => req<{ ok: boolean }>('DELETE', `/api/grade/presets/${pid}`),

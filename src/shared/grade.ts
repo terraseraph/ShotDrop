@@ -36,6 +36,7 @@ export interface Recipe {
   // Local tools, positions normalised to the photo as shown (x 0 left .. 1 right, y 0 top .. 1 bottom).
   local?: Radial[]
   spots?: Spot[]
+  strokes?: Stroke[]
   reason?: string
 }
 
@@ -61,7 +62,15 @@ export interface Radial {
 }
 
 /** Spot heal: replaces a small round area with a patch from a nearby source spot. */
-export interface Spot { x: number; y: number; r: number; sx: number; sy: number }
+/** Spot fix. 'heal' copies a nearby patch (sx, sy), colour-matched by `g`; 'fill' paints the area in from its own
+ *  surroundings (best for flat areas: walls, sky, plain fabric). */
+export interface Spot { x: number; y: number; r: number; sx: number; sy: number; mode?: 'heal' | 'fill'; g?: [number, number, number] }
+
+/** A dodge (amount > 0, lighten) or burn (amount < 0, darken) brush stroke. Points normalised like Radial x/y. */
+export interface Stroke { pts: [number, number][]; r: number; amount: number; soft?: number }
+export const MAX_STROKES = 40
+/** Exposure at a full-strength dodge or burn, in EV. */
+export const DB_EV = 1.2
 
 export const MAX_LOCAL = 12
 export const MAX_SPOTS = 24
@@ -145,10 +154,29 @@ export function sanitize(r: unknown): Recipe {
       .map((p): Spot => {
         const sp = { x: num(p.x, 0, 1) ?? 0.5, y: num(p.y, 0, 1) ?? 0.5, r: num(p.r, 0.003, 0.08) ?? 0.015 }
         const src = autoSource(sp)
-        return { ...sp, sx: num(p.sx, 0, 1) ?? src.sx, sy: num(p.sy, 0, 1) ?? src.sy }
+        const o: Spot = { ...sp, sx: num(p.sx, 0, 1) ?? src.sx, sy: num(p.sy, 0, 1) ?? src.sy }
+        if (p.mode === 'fill') o.mode = 'fill'
+        if (Array.isArray(p.g) && p.g.length === 3) o.g = [num(p.g[0], 0.4, 2.5) ?? 1, num(p.g[1], 0.4, 2.5) ?? 1, num(p.g[2], 0.4, 2.5) ?? 1]
+        return o
       })
       .slice(0, MAX_SPOTS)
     if (spots.length) out.spots = spots
+  }
+  if (Array.isArray(x.strokes)) {
+    const strokes = (x.strokes as any[])
+      .filter((t) => t && typeof t === 'object' && Array.isArray(t.pts) && t.pts.length)
+      .map((t): Stroke => ({
+        pts: (t.pts as any[])
+          .filter((q) => Array.isArray(q) && q.length === 2)
+          .slice(0, 400)
+          .map((q) => [num(q[0], 0, 1) ?? 0, num(q[1], 0, 1) ?? 0] as [number, number]),
+        r: num(t.r, 0.003, 0.2) ?? 0.03,
+        amount: num(t.amount, -100, 100) ?? 0,
+        soft: num(t.soft, 0, 100) ?? 60
+      }))
+      .filter((t) => t.pts.length && t.amount)
+      .slice(0, MAX_STROKES)
+    if (strokes.length) out.strokes = strokes
   }
   if (typeof x.reason === 'string' && x.reason.trim()) out.reason = x.reason.trim().slice(0, 400)
   return out
@@ -162,13 +190,22 @@ export function autoSource(sp: { x: number; y: number; r: number }): { sx: numbe
 
 /** The look of a recipe without the per-photo corrections (exposure, white balance) or retouching. Presets store this. */
 export function lookOf(r: Recipe): Recipe {
-  const { exposure: _e, temp: _t, tint: _n, local: _l, spots: _s, reason: _r, ...look } = r
+  const { exposure: _e, temp: _t, tint: _n, local: _l, spots: _s, strokes: _k, reason: _r, ...look } = r
   return look
 }
 
-/** Apply a look on top of a photo's own corrections and retouching. */
-export function withLook(current: Recipe, look: Recipe): Recipe {
-  const keep: Recipe = { exposure: current.exposure, temp: current.temp, tint: current.tint, local: current.local, spots: current.spots }
+/** Apply a look on top of a photo's own corrections and retouching. A look's temp/tint are a colour shift added to the
+ *  photo's white balance (warmer, rosier...), never a replacement for it. `wb` is the photo's corrected white balance
+ *  before any look (pass it so switching looks doesn't stack their shifts). */
+export function withLook(current: Recipe, look: Recipe, wb: { temp?: number; tint?: number } = current): Recipe {
+  const keep: Recipe = {
+    exposure: current.exposure,
+    temp: (wb.temp ?? 0) + (look.temp ?? 0),
+    tint: (wb.tint ?? 0) + (look.tint ?? 0),
+    local: current.local,
+    spots: current.spots,
+    strokes: current.strokes
+  }
   return sanitize({ ...lookOf(look), ...keep })
 }
 
@@ -301,7 +338,7 @@ export interface Prepared {
   /** Radials, LOCAL_STRIDE floats each: x, y, r, feather(0..1), invert(0/1), exposure(EV), temp, saturation, clarity, blur, 0, 0. */
   locals: Float32Array
   localCount: number
-  /** Spots, 4 floats each: x, y, r, 0 and then sx, sy, 0, 0 (two vec4s per spot for the shader). */
+  /** Spots, SPOT_STRIDE floats each: x, y, r, mode (0 heal, 1 fill) | sx, sy, 0, 0 | gain r, g, b, 0 (three vec4s). */
   spots: Float32Array
   spotCount: number
   sharpen: number // 0..1
@@ -314,6 +351,7 @@ export interface Prepared {
 }
 
 export const LOCAL_STRIDE = 12
+export const SPOT_STRIDE = 12
 
 export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
   const [gr, gg, gb] = wbGains(rc.temp, rc.tint)
@@ -337,9 +375,9 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
   ls.forEach((l, i) =>
     locals.set([l.x, l.y, l.r, (l.feather ?? 50) / 100, l.invert ? 1 : 0, l.exposure ?? 0, l.temp ?? 0, l.saturation ?? 0, l.clarity ?? 0, l.blur ?? 0, 0, 0], i * LOCAL_STRIDE)
   )
-  const spots = new Float32Array(MAX_SPOTS * 8)
+  const spots = new Float32Array(MAX_SPOTS * SPOT_STRIDE)
   const sp = rc.spots ?? []
-  sp.forEach((p, i) => spots.set([p.x, p.y, p.r, 0, p.sx, p.sy, 0, 0], i * 8))
+  sp.forEach((p, i) => spots.set([p.x, p.y, p.r, p.mode === 'fill' ? 1 : 0, p.sx, p.sy, 0, 0, ...(p.g ?? [1, 1, 1]), 0], i * SPOT_STRIDE))
   const v = rc.vignette
   const detail = !!rc.sharpen || !!rc.clarity || ls.some((l) => l.clarity || l.blur)
   return {
@@ -404,16 +442,212 @@ export function localMods(p: Prepared, px: number, py: number, w: number, h: num
   return m
 }
 
-/** Spot heal: where pixel (px, py) is inside a spot, the source pixel to read instead and how much (feathered edge). */
-export function healSource(p: Prepared, px: number, py: number, w: number, h: number): { x: number; y: number; k: number } | null {
+/** Reads linear RGB at image pixel (x, y) into out (the caller clamps to the image). */
+export type Sampler = (x: number, y: number, out: Float32Array) => void
+
+export const FILL_SAMPLES = 16
+const ringTmp = new Float32Array(3)
+
+/** Spot fix at pixel (px, py) given its current linear colour c (changed in place). Mirrored by the grade shader.
+ *  heal: the source pixel, colour-matched; fill: Shepard interpolation from a ring just outside the spot. */
+export function spotPixel(p: Prepared, px: number, py: number, w: number, h: number, sample: Sampler, c: Float32Array): void {
   const long = Math.max(w, h), S = p.spots
   for (let i = 0; i < p.spotCount; i++) {
-    const o = i * 8, rr = S[o + 2] * long
-    const d = Math.hypot(px - S[o] * w, py - S[o + 1] * h) / rr
+    const o = i * SPOT_STRIDE, R = S[o + 2] * long, cx = S[o] * w, cy = S[o + 1] * h
+    const d = Math.hypot(px - cx, py - cy) / R
     if (d >= 1) continue
-    return { x: px + (S[o + 4] - S[o]) * w, y: py + (S[o + 5] - S[o + 1]) * h, k: 1 - smooth(0.6, 1, d) }
+    let r = 0, g = 0, b = 0
+    if (S[o + 3] > 0.5) {
+      let ws = 0
+      for (let k = 0; k < FILL_SAMPLES; k++) {
+        const a = (k / FILL_SAMPLES) * Math.PI * 2, rx = cx + Math.cos(a) * R * 1.15, ry = cy + Math.sin(a) * R * 1.15
+        const dd = (px - rx) * (px - rx) + (py - ry) * (py - ry) + 1e-3 * R * R
+        const wt = 1 / dd
+        sample(rx, ry, ringTmp)
+        r += ringTmp[0] * wt
+        g += ringTmp[1] * wt
+        b += ringTmp[2] * wt
+        ws += wt
+      }
+      r /= ws
+      g /= ws
+      b /= ws
+    } else {
+      sample(px + (S[o + 4] - S[o]) * w, py + (S[o + 5] - S[o + 1]) * h, ringTmp)
+      r = ringTmp[0] * S[o + 8]
+      g = ringTmp[1] * S[o + 9]
+      b = ringTmp[2] * S[o + 10]
+    }
+    const k = 1 - smooth(S[o + 3] > 0.5 ? 0.75 : 0.6, 1, d)
+    c[0] += (r - c[0]) * k
+    c[1] += (g - c[1]) * k
+    c[2] += (b - c[2]) * k
+    return
   }
-  return null
+}
+
+/**
+ * Finds a heal source for a spot: around it, the patch whose surroundings best match the spot's own surroundings
+ * (so wall heals from wall, not from hair beside it), preferring calm patches; then the colour gain that matches the
+ * copied patch to where it lands. `sample` reads linear RGB at image pixels of a w x h image.
+ */
+export function planSpot(sp: { x: number; y: number; r: number; sx?: number; sy?: number }, w: number, h: number, sample: Sampler, keepSource = false): { sx: number; sy: number; g: [number, number, number] } {
+  const long = Math.max(w, h), R = Math.max(1.5, sp.r * long), cx = sp.x * w, cy = sp.y * h
+  const t = new Float32Array(3)
+  const RING = 24
+  const ring = (x: number, y: number): Float32Array => {
+    const v = new Float32Array(RING * 2 * 3)
+    for (let j = 0; j < 2; j++)
+      for (let k = 0; k < RING; k++) {
+        const a = (k / RING) * Math.PI * 2, rr = R * (j ? 1.6 : 1.15)
+        sample(Math.min(w - 1, Math.max(0, x + Math.cos(a) * rr)), Math.min(h - 1, Math.max(0, y + Math.sin(a) * rr)), t)
+        v.set([Math.sqrt(t[0]), Math.sqrt(t[1]), Math.sqrt(t[2])], (j * RING + k) * 3)
+      }
+    return v
+  }
+  const busy = (x: number, y: number): number => {
+    let s = 0, s2 = 0
+    const n = 13
+    for (let k = 0; k < n; k++) {
+      const a = k * 2.399963, rr = R * 0.85 * Math.sqrt((k + 0.5) / n)
+      sample(x + Math.cos(a) * rr, y + Math.sin(a) * rr, t)
+      const l = Math.sqrt(lum(t[0], t[1], t[2]))
+      s += l
+      s2 += l * l
+    }
+    return Math.sqrt(Math.max(0, s2 / n - (s / n) * (s / n)))
+  }
+  const target = ring(cx, cy)
+  let best = { x: sp.sx !== undefined ? sp.sx * w : cx + R * 2.4, y: sp.sy !== undefined ? sp.sy * h : cy, cost: Infinity }
+  if (!keepSource) {
+    const m = R * 1.7
+    for (const dist of [2.2, 3, 4, 5.5])
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2, x = cx + Math.cos(a) * R * dist, y = cy + Math.sin(a) * R * dist
+        if (x < m || y < m || x > w - m || y > h - m) continue
+        const c = ring(x, y)
+        let e = 0
+        for (let i = 0; i < c.length; i++) e += Math.abs(c[i] - target[i])
+        const cost = e / c.length + busy(x, y) * 1.5 + dist * 0.004
+        if (cost < best.cost) best = { x, y, cost }
+      }
+  }
+  // Colour match: ratio of the inner rings' linear means (target / source).
+  const mean = (x: number, y: number): [number, number, number] => {
+    const acc = [0, 0, 0]
+    for (let k = 0; k < RING; k++) {
+      const a = (k / RING) * Math.PI * 2
+      sample(Math.min(w - 1, Math.max(0, x + Math.cos(a) * R * 1.15)), Math.min(h - 1, Math.max(0, y + Math.sin(a) * R * 1.15)), t)
+      acc[0] += t[0]
+      acc[1] += t[1]
+      acc[2] += t[2]
+    }
+    return [acc[0] / RING, acc[1] / RING, acc[2] / RING]
+  }
+  const a = mean(cx, cy), b = mean(best.x, best.y)
+  // Trust the colour match only as far as the surroundings matched (a spot on an edge has a mixed ring, and a big
+  // correction there just paints a blob), and never by much.
+  const trust = keepSource || !Number.isFinite(best.cost) ? 0.6 : Math.max(0, Math.min(1, 1 - best.cost * 8))
+  const g = [0, 1, 2].map((i) => {
+    const ratio = Math.min(1.33, Math.max(0.75, (a[i] + 1e-4) / (b[i] + 1e-4)))
+    return 1 + (ratio - 1) * trust
+  }) as [number, number, number]
+  return { sx: Math.min(1, Math.max(0, best.x / w)), sy: Math.min(1, Math.max(0, best.y / h)), g }
+}
+
+/**
+ * Snaps an approximate spot onto the blemish near it: within a window around (x, y), the small round area that differs
+ * most from the ring around it (a difference-of-means blob detector, at a few sizes), resized to fit. Vision models give
+ * positions to within a few percent; marks are often under one percent of the frame. Returns the spot unchanged when
+ * nothing nearby stands out. Also says whether the spot's surroundings are busy (fill would smear: heal instead).
+ */
+/** (found: a mark stood out near the given position; AI spots without one are dropped.) */
+export function snapSpot(sp: { x: number; y: number; r: number }, w: number, h: number, sample: Sampler, reach = 0.035): { x: number; y: number; r: number; busy: boolean; found: boolean } {
+  const long = Math.max(w, h), t = new Float32Array(3)
+  const R0 = Math.max(2, sp.r * long), win = Math.max(R0 * 3, reach * long)
+  const cx = sp.x * w, cy = sp.y * h
+  // A box-averaged luminance grid around the spot: averaging over cells removes sensor noise, which would otherwise
+  // swamp a small mark (and make plain wall look "busy").
+  const cell = Math.max(1, Math.round(R0 / 4))
+  const half = win + R0 * 1.5 * 2.4
+  const x0 = cx - half, y0 = cy - half, n = Math.ceil((2 * half) / cell)
+  const map = new Float32Array(n * n)
+  const stride = cell > 4 ? 2 : 1
+  for (let gy = 0; gy < n; gy++)
+    for (let gx = 0; gx < n; gx++) {
+      let acc = 0, cnt = 0
+      for (let yy = 0; yy < cell; yy += stride)
+        for (let xx = 0; xx < cell; xx += stride) {
+          const px = x0 + gx * cell + xx, py = y0 + gy * cell + yy
+          sample(Math.min(w - 1, Math.max(0, px)), Math.min(h - 1, Math.max(0, py)), t)
+          acc += Math.sqrt(lum(t[0], t[1], t[2]))
+          cnt++
+        }
+      map[gy * n + gx] = acc / cnt
+    }
+  // disc mean and ring (1.5..2.2 r) mean / sd at grid position (gx, gy), radius r in cells
+  const stats = (gx: number, gy: number, r: number): { disc: number; ring: number; sd: number } => {
+    let ds = 0, dn = 0, rs = 0, rs2 = 0, rn = 0
+    const R = Math.ceil(r * 2.2)
+    for (let dy = -R; dy <= R; dy++)
+      for (let dx = -R; dx <= R; dx++) {
+        const x = gx + dx, y = gy + dy
+        if (x < 0 || y < 0 || x >= n || y >= n) continue
+        const d = Math.hypot(dx, dy), v = map[y * n + x]
+        if (d <= r * 0.8) {
+          ds += v
+          dn++
+        } else if (d >= r * 1.5 && d <= r * 2.2) {
+          rs += v
+          rs2 += v * v
+          rn++
+        }
+      }
+    const ring = rn ? rs / rn : 0
+    return { disc: dn ? ds / dn : ring, ring, sd: rn ? Math.sqrt(Math.max(0, rs2 / rn - ring * ring)) : 1 }
+  }
+  const toGrid = (v: number, o: number): number => (v - o) / cell
+  const gcx = toGrid(cx, x0), gcy = toGrid(cy, y0), gwin = win / cell
+  let best = { gx: gcx, gy: gcy, r: R0 / cell, score: 0 }
+  for (const k of [0.6, 1, 1.5]) {
+    const r = Math.max(1, (R0 * k) / cell)
+    for (let gy = Math.max(0, Math.floor(gcy - gwin)); gy <= Math.min(n - 1, Math.ceil(gcy + gwin)); gy++)
+      for (let gx = Math.max(0, Math.floor(gcx - gwin)); gx <= Math.min(n - 1, Math.ceil(gcx + gwin)); gx++) {
+        if ((gx - gcx) ** 2 + (gy - gcy) ** 2 > gwin * gwin) continue
+        const px = x0 + (gx + 0.5) * cell, py = y0 + (gy + 0.5) * cell
+        if (px < 0 || py < 0 || px >= w || py >= h) continue
+        const st = stats(gx, gy, r)
+        // How much the disc stands out from a calm ring: a mark on a wall scores high, an edge or hair does not.
+        const score = Math.abs(st.disc - st.ring) / (0.008 + st.sd)
+        if (score > best.score) best = { gx, gy, r, score }
+      }
+  }
+  const found = best.score > 2
+  const fin = stats(Math.round(found ? best.gx : gcx), Math.round(found ? best.gy : gcy), found ? best.r : R0 / cell)
+  const px = found ? x0 + (best.gx + 0.5) * cell : cx, py = found ? y0 + (best.gy + 0.5) * cell : cy
+  const rPx = found ? best.r * cell * 1.4 : R0
+  return { x: px / w, y: py / h, r: Math.min(0.08, Math.max(0.003, rPx / long)), busy: fin.sd > 0.03, found }
+}
+
+/** Dodge (white = lighten) and burn (white = darken) masks as two SVGs of the same strokes, sized W x H pixels. The
+ *  renderer rasterises them in the browser, export with librsvg: one definition, so preview and export agree. */
+export function strokeSvgs(strokes: Stroke[] | undefined, W: number, H: number): { dodge: string; burn: string } {
+  const long = Math.max(W, H)
+  const svg = (sign: 1 | -1): string => {
+    let body = ''
+    let n = 0
+    for (const s of strokes ?? []) {
+      if (Math.sign(s.amount) !== sign) continue
+      const pts = s.pts.length === 1 ? [s.pts[0], s.pts[0]] : s.pts
+      const width = Math.max(1, 2 * s.r * long)
+      const blur = Math.max(0.01, s.r * long * ((s.soft ?? 60) / 100) * 0.6)
+      body += `<filter id="f${n}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${blur.toFixed(2)}"/></filter>`
+      body += `<polyline filter="url(#f${n})" fill="none" stroke="#fff" stroke-opacity="${(Math.abs(s.amount) / 100).toFixed(3)}" stroke-width="${width.toFixed(1)}" stroke-linecap="round" stroke-linejoin="round" points="${pts.map(([x, y]) => `${(x * W).toFixed(1)},${(y * H).toFixed(1)}`).join(' ')}"/>`
+      n++
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect width="${W}" height="${H}" fill="#000"/>${body}</svg>`
+  }
+  return { dodge: svg(1), burn: svg(-1) }
 }
 
 /** Detail (sharpen, clarity, local blur) from the blurred copies, then the vignette. `bs`/`bl` may be null without detail. */

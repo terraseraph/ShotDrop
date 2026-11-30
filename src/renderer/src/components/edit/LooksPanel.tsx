@@ -1,29 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { prepare, withLook, type Base, type Recipe } from '@shared/grade'
-import { LOOKS } from '@shared/looks'
+import { prepare, sanitize, withLook, type Base, type Recipe } from '@shared/grade'
+import { LOOKS, TONES, type Look, type Tone } from '@shared/looks'
 import type { Preset } from '../../api'
 import { GradeGL, shrinkWorking, type Working } from '../../grade/gl'
 import { Icon } from '../Icon'
 
 export interface AiLook { name: string; description: string; recipe: Recipe }
+export interface WB { temp: number; tint: number }
 
 interface Props {
   work: Working | null
   base: Base
   recipe: Recipe
+  /** The photo's corrected white balance, before any look or colour shift. */
+  wb: WB
+  /** The applied look's own white balance shift. */
+  lookShift: WB
   applied: string | null
+  tone: string
   presets: Preset[]
   aiLooks: AiLook[]
   aiBusy: boolean
   aiReady: boolean
   onApply: (id: string, look: Recipe) => void
+  onTone: (t: Tone) => void
   onSuggest: () => void
   onSave: (name: string) => void
   onDelete: (id: number) => void
 }
 
-interface Card { id: string; name: string; sub?: string; recipe: Recipe; presetId?: number }
+interface Card { id: string; name: string; sub?: string; recipe: Recipe; presetId?: number; swatch?: string }
 
 const THUMB = 240
 
@@ -33,15 +40,20 @@ export function LooksPanel(p: Props) {
   const [naming, setNaming] = useState<string | null>(null)
   const glRef = useRef<{ gl: GradeGL; canvas: HTMLCanvasElement } | null>(null)
   const small = useMemo(() => (p.work ? shrinkWorking(p.work, THUMB) : null), [p.work])
+  const tone = TONES.find((t) => t.id === p.tone) ?? TONES[0]
 
+  // A look card shows the look with the current colour shift; a colour card shows the current look with that shift.
+  const lookRecipe = (look: Recipe): Recipe => withLook(p.recipe, { ...look, temp: (look.temp ?? 0) + tone.temp, tint: (look.tint ?? 0) + tone.tint }, p.wb)
+  const toneRecipe = (t: Tone): Recipe => sanitize({ ...p.recipe, temp: p.wb.temp + p.lookShift.temp + t.temp, tint: p.wb.tint + p.lookShift.tint + t.tint })
+
+  const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
-  const built: Card[] = LOOKS.map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
+  const colour = byGroup('colour'), soft = byGroup('soft'), mono = byGroup('mono')
   const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id }))
-  const all = [...ai, ...built, ...mine]
-
-  // Thumbnails depend on the photo's corrections and retouching (a look keeps those), not on its current look.
-  const keep = JSON.stringify([p.recipe.exposure, p.recipe.temp, p.recipe.tint, p.recipe.local, p.recipe.spots])
-  const cardsKey = all.map((c) => c.id + JSON.stringify(c.recipe)).join('|')
+  const tones: Card[] = TONES.map((t) => ({ id: `tone-${t.id}`, name: t.name, recipe: toneRecipe(t), swatch: t.swatch }))
+  const looks = [...ai, ...colour, ...soft, ...mono, ...mine]
+  const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: lookRecipe(c.recipe) }))]
+  const key = JSON.stringify(renders.map((r) => [r.id, r.recipe]))
 
   useEffect(() => () => {
     glRef.current?.gl.dispose()
@@ -63,16 +75,16 @@ export function LooksPanel(p: Props) {
       const { gl, canvas } = glRef.current
       gl.setImage(small)
       const out: Record<string, string> = {}
+      const queue = [...renders]
       // A few per frame so the panel stays responsive.
-      const queue = [...all]
       const step = (): void => {
         if (!live) return
         for (let n = 0; n < 4 && queue.length; n++) {
           const c = queue.shift()!
-          gl.draw(prepare(withLook(p.recipe, c.recipe), p.base))
+          gl.draw(prepare(c.recipe, p.base))
           out[c.id] = canvas.toDataURL('image/jpeg', 0.82)
         }
-        setThumbs({ ...out })
+        setThumbs((cur) => ({ ...cur, ...out }))
         if (queue.length) requestAnimationFrame(step)
       }
       step()
@@ -82,29 +94,40 @@ export function LooksPanel(p: Props) {
       clearTimeout(t)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [small, keep, cardsKey, p.base])
+  }, [small, key, p.base])
 
-  const grid = (cards: Card[]) => (
-    <div className="lk-grid">
-      {cards.map((c) => (
-        <button key={c.id} className={`lk-card ${p.applied === c.id ? 'on' : ''}`} onClick={() => p.onApply(c.id, c.recipe)} title={c.sub}>
-          <span className="lk-img">{thumbs[c.id] ? <img src={thumbs[c.id]} alt="" /> : <span className="lk-ph" />}</span>
-          <span className="lk-name">{c.name}</span>
-          {c.presetId !== undefined && (
-            <span
-              className="lk-del"
-              role="button"
-              aria-label={`Delete ${c.name}`}
-              onClick={(e) => {
-                e.stopPropagation()
-                p.onDelete(c.presetId!)
-              }}
-            >
-              <Icon name="close" size={11} />
+  const grid = (cards: Card[], cls = '') => (
+    <div className={`lk-grid ${cls}`}>
+      {cards.map((c) => {
+        const on = c.id.startsWith('tone-') ? c.id === `tone-${tone.id}` : p.applied === c.id
+        return (
+          <button
+            key={c.id}
+            className={`lk-card ${on ? 'on' : ''}`}
+            onClick={() => (c.id.startsWith('tone-') ? p.onTone(TONES.find((t) => `tone-${t.id}` === c.id)!) : p.onApply(c.id, c.recipe))}
+            title={c.sub}
+          >
+            <span className="lk-img">
+              {thumbs[c.id] ? <img src={thumbs[c.id]} alt="" /> : <span className="lk-ph" />}
+              {c.swatch && <span className="lk-swatch" style={{ background: c.swatch }} />}
             </span>
-          )}
-        </button>
-      ))}
+            <span className="lk-name">{c.name}</span>
+            {c.presetId !== undefined && (
+              <span
+                className="lk-del"
+                role="button"
+                aria-label={`Delete ${c.name}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  p.onDelete(c.presetId!)
+                }}
+              >
+                <Icon name="close" size={11} />
+              </span>
+            )}
+          </button>
+        )
+      })}
     </div>
   )
 
@@ -117,12 +140,27 @@ export function LooksPanel(p: Props) {
             {p.aiBusy ? <span className="spin" /> : <Icon name="refresh" size={13} />} {ai.length ? 'More' : 'Suggest'}
           </button>
         </div>
-        {ai.length ? grid(ai) : <p className="lk-empty">{p.aiReady ? 'Let AI suggest a few looks that would suit this photo.' : 'Add an AI key under Adjust to get suggestions.'}</p>}
+        {ai.length ? grid(ai) : <p className="lk-empty">{p.aiReady ? 'Let AI suggest a few looks, including colour, that would suit this photo.' : 'Add an AI key under Adjust to get suggestions.'}</p>}
       </section>
 
       <section className="lk-sec">
-        <div className="lk-h"><span>Styles</span></div>
-        {grid(built)}
+        <div className="lk-h"><span>Colour</span><span className="lk-note">white balance, on top of your correction</span></div>
+        {grid(tones, 'tones')}
+      </section>
+
+      <section className="lk-sec">
+        <div className="lk-h"><span>Colourful</span></div>
+        {grid(colour)}
+      </section>
+
+      <section className="lk-sec">
+        <div className="lk-h"><span>Soft &amp; film</span></div>
+        {grid(soft)}
+      </section>
+
+      <section className="lk-sec">
+        <div className="lk-h"><span>Black &amp; white</span></div>
+        {grid(mono)}
       </section>
 
       <section className="lk-sec">

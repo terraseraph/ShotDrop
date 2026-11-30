@@ -4,7 +4,7 @@
 // Passes: grade (spot heal, radials, the per-pixel pipeline) -> D (RGBA8, image size)
 //         [detail only] D -> small blur Bs (full size); D -> quarter size -> large blur Bl
 //         final: detail (sharpen, clarity, local blur) + vignette -> canvas
-import { LOCAL_STRIDE, MAX_LOCAL, MAX_SPOTS, SIGMA_LARGE, SIGMA_SMALL, TONE_LUT_SIZE, type Prepared } from '@shared/grade'
+import { DB_EV, FILL_SAMPLES, LOCAL_STRIDE, MAX_LOCAL, MAX_SPOTS, SIGMA_LARGE, SIGMA_SMALL, SPOT_STRIDE, TONE_LUT_SIZE, strokeSvgs, type Prepared, type Sampler, type Stroke } from '@shared/grade'
 
 // Source image rows are top-first; flip once when reading it so every framebuffer after is upright GL-style.
 const VERT_FLIP = `#version 300 es
@@ -45,8 +45,10 @@ uniform float uVib;
 uniform float uSat;
 uniform vec3 uWheels[3];
 uniform float uBal;
-uniform vec4 uSpots[${MAX_SPOTS * 2}];
+uniform vec4 uSpots[${(MAX_SPOTS * SPOT_STRIDE) / 4}];
 uniform int uSpotCount;
+uniform sampler2D uDB; // dodge (r) and burn (g) masks
+uniform int uDBOn;
 ${COMMON}
 
 float toSrgb(float v) { return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055; }
@@ -102,15 +104,33 @@ vec3 grade(vec3 c, vec3 gm, float satMul) {
 void main() {
   vec2 p = vUv * uSize; // image pixels, y down
   vec3 c = texture(uImg, vUv).rgb;
-  // spot heal (healSource in grade.ts): first spot that covers this pixel
+  // spot fixes (spotPixel in grade.ts): first spot that covers this pixel
   float longE = max(uSize.x, uSize.y);
   for (int i = 0; i < ${MAX_SPOTS}; i++) {
     if (i >= uSpotCount) break;
-    vec4 a = uSpots[i * 2], b = uSpots[i * 2 + 1];
-    float d = length(p - a.xy * uSize) / (a.z * longE);
+    vec4 a = uSpots[i * 3], b = uSpots[i * 3 + 1], g = uSpots[i * 3 + 2];
+    vec2 cen = a.xy * uSize;
+    float R = a.z * longE;
+    float d = length(p - cen) / R;
     if (d >= 1.0) continue;
-    vec3 src = texture(uImg, vUv + (b.xy - a.xy)).rgb;
-    c = mix(c, src, 1.0 - smoothstep(0.6, 1.0, d));
+    vec3 src;
+    if (a.w > 0.5) {
+      // fill: Shepard interpolation from a ring just outside the spot
+      vec3 acc = vec3(0.0);
+      float ws = 0.0;
+      for (int k = 0; k < ${FILL_SAMPLES}; k++) {
+        float ang = float(k) / ${FILL_SAMPLES}.0 * 6.28318530718;
+        vec2 rp = cen + vec2(cos(ang), sin(ang)) * R * 1.15;
+        vec2 dv = p - rp;
+        float wt = 1.0 / (dot(dv, dv) + 1e-3 * R * R);
+        acc += texture(uImg, rp / uSize).rgb * wt;
+        ws += wt;
+      }
+      src = acc / ws;
+    } else {
+      src = texture(uImg, vUv + (b.xy - a.xy)).rgb * g.rgb;
+    }
+    c = mix(c, src, 1.0 - smoothstep(a.w > 0.5 ? 0.75 : 0.6, 1.0, d));
     break;
   }
   // radials (localMods in grade.ts): exposure, temperature, saturation
@@ -125,6 +145,11 @@ void main() {
     vec3 w = vec3(exp2(0.9 * t), 1.0, exp2(-0.9 * t));
     gm *= ex * w / lum(w);
     satMul *= 1.0 + (b.w / 100.0) * k;
+  }
+  // dodge & burn
+  if (uDBOn == 1) {
+    vec2 db = texture(uDB, vUv).rg;
+    gm *= exp2(${DB_EV.toFixed(2)} * (db.r - db.g));
   }
   outColor = vec4(grade(c, gm, satMul), 1.0);
 }`
@@ -249,6 +274,8 @@ export class GradeGL {
   private u = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>()
   private img: WebGLTexture
   private tone: WebGLTexture
+  private db: WebGLTexture
+  private dbOn = false
   private targets: Record<'d' | 'bsTmp' | 'bs' | 'q' | 'blTmp' | 'bl', Target> | null = null
   private size = { w: 0, h: 0 }
 
@@ -280,6 +307,28 @@ export class GradeGL {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
     this.img = gl.createTexture()!
     this.tone = gl.createTexture()!
+    this.db = gl.createTexture()!
+    // A 1x1 black mask until strokes exist, so the sampler is always complete.
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, this.db)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]))
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+  }
+
+  /** Dodge (R) and burn (G) masks, any size (they're soft), or null for none. */
+  setMask(mask: { data: Uint8Array; w: number; h: number } | null): void {
+    const gl = this.gl
+    this.dbOn = !!mask
+    if (!mask) return
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, this.db)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, mask.w, mask.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, mask.data)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
   }
 
   private loc(p: WebGLProgram, name: string): WebGLUniformLocation | null {
@@ -389,7 +438,12 @@ export class GradeGL {
     gl.uniform1f(this.loc(g, 'uBal'), p.balance)
     gl.uniform4fv(this.loc(g, 'uSpots'), p.spots)
     gl.uniform1i(this.loc(g, 'uSpotCount'), p.spotCount)
+    gl.uniform1i(this.loc(g, 'uDBOn'), this.dbOn ? 1 : 0)
     this.shared(g, p)
+    // texture unit 1 is the tone LUT; the mask goes on 2 (bound in setMask, rebound here in case another pass moved it)
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, this.db)
+    gl.uniform1i(this.loc(g, 'uDB'), 2)
     this.pass(g, t.d, [this.img], ['uImg'])
     // 2. blurred copies for detail
     if (p.detail) {
@@ -433,6 +487,51 @@ export class GradeGL {
     this.freeTargets()
     this.gl.deleteTexture(this.img)
     this.gl.deleteTexture(this.tone)
+    this.gl.deleteTexture(this.db)
     for (const p of Object.values(this.progs)) this.gl.deleteProgram(p)
   }
+}
+
+/** Linear RGB at image pixels of a working image, for planSpot (heal source search). */
+export function workingSampler(w: Working): Sampler {
+  const lut = new Float32Array(65536)
+  for (let i = 0; i < 65536; i++) {
+    const e = (i >> 10) & 0x1f, m = i & 0x3ff
+    lut[i] = e === 0 ? m * 2 ** -24 : e === 31 ? 1 : (1 + m / 1024) * 2 ** (e - 15)
+  }
+  return (x, y, out) => {
+    const i = (Math.min(w.height - 1, Math.max(0, Math.floor(y))) * w.width + Math.min(w.width - 1, Math.max(0, Math.floor(x)))) * 3
+    out[0] = lut[w.half[i]]
+    out[1] = lut[w.half[i + 1]]
+    out[2] = lut[w.half[i + 2]]
+  }
+}
+
+/** Rasterises the dodge/burn strokes (the same SVGs export renders) into one RGBA mask: R dodge, G burn. */
+export async function strokeMask(strokes: Stroke[] | undefined, w: number, h: number): Promise<{ data: Uint8Array; w: number; h: number } | null> {
+  if (!strokes?.length) return null
+  const k = Math.min(1, 1024 / Math.max(w, h))
+  const mw = Math.max(1, Math.round(w * k)), mh = Math.max(1, Math.round(h * k))
+  const svgs = strokeSvgs(strokes, mw, mh)
+  const draw = async (svg: string): Promise<Uint8ClampedArray> => {
+    const img = new Image()
+    img.src = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
+    try {
+      await img.decode()
+      const c = new OffscreenCanvas(mw, mh)
+      const ctx = c.getContext('2d')!
+      ctx.drawImage(img, 0, 0, mw, mh)
+      return ctx.getImageData(0, 0, mw, mh).data
+    } finally {
+      URL.revokeObjectURL(img.src)
+    }
+  }
+  const [dodge, burn] = await Promise.all([draw(svgs.dodge), draw(svgs.burn)])
+  const data = new Uint8Array(mw * mh * 4)
+  for (let i = 0; i < mw * mh; i++) {
+    data[i * 4] = dodge[i * 4]
+    data[i * 4 + 1] = burn[i * 4]
+    data[i * 4 + 3] = 255
+  }
+  return { data, w: mw, h: mh }
 }

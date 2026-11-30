@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { dirname, extname, join, relative, sep } from 'node:path'
 import {
-  BASE_JPEG, BASE_RAW, SIGMA_LARGE, SIGMA_SMALL, analyse, applyPixel, autoRecipe, finishPixel, healSource, localMods, lookOf, prepare, render, sanitize, srgbToLinear,
-  type Base, type GradeStats, type Mods, type Recipe, type RecipeMeta
+  BASE_JPEG, BASE_RAW, SIGMA_LARGE, SIGMA_SMALL, DB_EV, analyse, applyPixel, autoRecipe, finishPixel, localMods, lookOf, planSpot, prepare, sanitize, snapSpot, spotPixel, srgbToLinear, strokeSvgs,
+  type Base, type GradeStats, type Mods, type Recipe, type RecipeMeta, type Sampler, type Spot
 } from '@shared/grade'
 import type { Library } from './library'
 import type { DB } from './db'
@@ -156,11 +156,44 @@ export class GradeService {
     return { camera: shot.camera, lens: shot.lens, iso: shot.iso, shutter: shot.shutter, aperture: shot.aperture, focalLength: shot.focalLength, captured: new Date(shot.capturedAt).toISOString() }
   }
 
-  /** The photo at 1024px with `rc` applied (per-pixel stage only), for a vision model. */
-  private async preview(shotId: number, rc: Recipe, grid = false): Promise<Buffer> {
+  /** The photo at 1024px with all of `rc` applied, for a vision model; optionally a coordinate grid and tool outlines. */
+  private async preview(shotId: number, rc: Recipe, o: { grid?: boolean; tools?: boolean } = {}): Promise<Buffer> {
     const img = await this.readWorking(shotId)
-    const jpeg = await toJpeg(render(img.lin, rc, this.base(shotId)), img.w, img.h, 1024, 85)
-    return grid ? withGrid(jpeg) : jpeg
+    const k = Math.min(1, 1024 / Math.max(img.w, img.h))
+    const w = Math.round(img.w * k), h = Math.round(img.h * k)
+    // Downsample first (nearest is fine at this size), then run the whole pipeline on the small image.
+    const lin = new Float32Array(w * h * 3)
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const si = (Math.min(img.h - 1, Math.floor((y + 0.5) / k)) * img.w + Math.min(img.w - 1, Math.floor((x + 0.5) / k))) * 3
+        lin.set([img.lin[si], img.lin[si + 1], img.lin[si + 2]], (y * w + x) * 3)
+      }
+    const out = await pipeline((i, c) => lin[i * 3 + c], w, h, rc, this.base(shotId), false)
+    let jpeg: Buffer = await sharp(out, { raw: { width: w, height: h, channels: 3 } }).jpeg({ quality: 85 }).toBuffer()
+    if (o.grid || o.tools) jpeg = await annotate(jpeg, o.tools ? rc : null, !!o.grid)
+    return jpeg
+  }
+
+  /** Heal spots get a source that matches their surroundings and a colour match, from the working image. */
+  private async planSpots(shotId: number, spots: Spot[] | undefined): Promise<Spot[] | undefined> {
+    if (!spots?.length) return spots
+    const img = await this.readWorking(shotId)
+    const sample: Sampler = (x, y, o) => {
+      const i = (Math.min(img.h - 1, Math.max(0, Math.floor(y))) * img.w + Math.min(img.w - 1, Math.max(0, Math.floor(x)))) * 3
+      o[0] = img.lin[i]
+      o[1] = img.lin[i + 1]
+      o[2] = img.lin[i + 2]
+    }
+    const out: Spot[] = []
+    for (const s of spots) {
+      // AI positions are approximate: snap onto the actual mark (none found: nothing to fix there, so drop it), and heal
+      // rather than fill where the surroundings are busy.
+      const snap = snapSpot(s, img.w, img.h, sample)
+      if (!snap.found) continue
+      const at: Spot = { ...s, x: snap.x, y: snap.y, r: snap.r, mode: s.mode === 'fill' && !snap.busy ? 'fill' : undefined }
+      out.push(at.mode === 'fill' ? at : { ...at, ...planSpot(at, img.w, img.h, sample) })
+    }
+    return out.length ? out : undefined
   }
 
   /** AI looks: named styles suited to this photo, for the gallery. Nothing is saved. */
@@ -171,23 +204,39 @@ export class GradeService {
     return this.ai.looks({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, source: this.source(shotId) })
   }
 
-  /** AI retouch: local edits by coordinates (vignette, radials incl. blur, spot heals, detail), replacing earlier ones. */
-  async aiRetouch(shotId: number, o: { model?: string; note?: string }): Promise<GradeState> {
+  /**
+   * AI retouch: local edits by coordinates (vignette, radials incl. blur, spot fixes, dodge & burn, detail), replacing
+   * earlier ones. With passes > 1 the model then reviews its own result (rendered, with its tools outlined and numbered)
+   * and returns a corrected set, keeping the photo's look.
+   */
+  async aiRetouch(shotId: number, o: { model?: string; note?: string; look?: string; passes?: number }): Promise<GradeState & { passes: number }> {
     if (!this.lib.get(shotId)) throw new Error('Shot not found')
-    const current = this.get(shotId).recipe
-    const jpeg = await this.preview(shotId, current, true)
-    const r = await this.ai.retouch({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, note: o.note ?? '', source: this.source(shotId) })
-    const t = r.recipe
-    const merged: Recipe = {
-      ...current,
-      vignette: t.vignette ?? current.vignette,
-      sharpen: t.sharpen ?? current.sharpen,
-      clarity: t.clarity ?? current.clarity,
+    const start = this.get(shotId).recipe
+    const ctx = { stats: await this.analyse(shotId), exif: this.exif(shotId), note: o.note ?? '', look: o.look ?? DEFAULT_LOOK, source: this.source(shotId) }
+    const apply = async (cur: Recipe, t: Recipe): Promise<Recipe> => ({
+      ...cur,
+      vignette: t.vignette ?? cur.vignette,
+      sharpen: t.sharpen ?? cur.sharpen,
+      clarity: t.clarity ?? cur.clarity,
       local: t.local,
-      spots: t.spots,
-      reason: t.reason
+      spots: await this.planSpots(shotId, t.spots),
+      strokes: t.strokes,
+      reason: t.reason ?? cur.reason
+    })
+    let rc = start, model = ''
+    const passes = Math.min(3, Math.max(1, o.passes ?? 2))
+    let done = 0
+    for (let n = 0; n < passes; n++) {
+      const review = n > 0
+      const jpeg = await this.preview(shotId, rc, { grid: true, tools: review })
+      const r = await this.ai.retouch({ modelId: o.model, jpeg, ...ctx, current: rc, review })
+      model = r.model
+      done++
+      if (review && r.recipe.reason === undefined && !r.recipe.local && !r.recipe.spots && !r.recipe.strokes && !r.recipe.vignette) break
+      rc = await apply(rc, r.recipe)
+      if (review && r.done) break
     }
-    return this.set(shotId, merged, { by: 'ai', model: r.model })
+    return { ...this.set(shotId, rc, { by: 'ai', model }), passes: done }
   }
 
   // ---- presets (the user's own looks) ----
@@ -210,11 +259,9 @@ export class GradeService {
   async aiGrade(shotId: number, o: { model?: string; look?: string }): Promise<GradeState> {
     const shot = this.lib.get(shotId)
     if (!shot) throw new Error('Shot not found')
-    const img = await this.readWorking(shotId)
     const stats = await this.analyse(shotId)
     // The model sees the as-shot rendering (base only) at 1024px: enough to judge colour and tone, little else.
-    const disp = render(img.lin, {}, this.base(shotId))
-    const jpeg = await toJpeg(disp, img.w, img.h, 1024, 85)
+    const jpeg = await this.preview(shotId, {})
     const exif = { camera: shot.camera, lens: shot.lens, iso: shot.iso, shutter: shot.shutter, aperture: shot.aperture, focalLength: shot.focalLength, captured: new Date(shot.capturedAt).toISOString() }
     const r = await this.ai.grade({ modelId: o.model, jpeg, stats, exif, current: this.get(shotId).recipe, look: o.look || DEFAULT_LOOK, source: this.source(shotId) })
     return this.set(shotId, this.keepRetouch(shotId, r.recipe), { by: 'ai', model: r.model })
@@ -280,7 +327,6 @@ export class GradeService {
   /** Full-resolution render of the shot's recipe through the CPU pipeline into `dest` (JPEG or 16-bit TIFF, sRGB). */
   private async renderTo(shotId: number, o: GradeExport, dest: string): Promise<void> {
     const { raw, jpeg } = this.files(shotId)
-    const p = prepare(this.get(shotId).recipe, this.base(shotId))
     const tiff = o.format === 'tiff'
     // Linear source, as a reader of sample (pixel i, channel c).
     let w: number, h: number, read: (i: number, c: number) => number
@@ -297,56 +343,7 @@ export class GradeService {
       const lut = new Float32Array(256).map((_, i) => srgbToLinear(i / 255))
       read = (i, c) => lut[data[i * 3 + c]]
     } else throw new Error('Nothing to export')
-
-    // Pass 1 (the shader's grade pass): spot heal, radials, per-pixel grade -> display-space 16-bit D.
-    const D = Buffer.alloc(w * h * 6)
-    const px = new Float32Array(3)
-    const m: Mods = { gain: [1, 1, 1], sat: 1, clarity: 0, blur: 0 }
-    await inChunks(w * h, (i) => {
-      const x = (i % w) + 0.5, y = Math.floor(i / w) + 0.5
-      let r = read(i, 0), g = read(i, 1), b = read(i, 2)
-      if (p.spotCount) {
-        const hs = healSource(p, x, y, w, h)
-        if (hs) {
-          const j = Math.min(h - 1, Math.max(0, Math.floor(hs.y))) * w + Math.min(w - 1, Math.max(0, Math.floor(hs.x)))
-          r += (read(j, 0) - r) * hs.k
-          g += (read(j, 1) - g) * hs.k
-          b += (read(j, 2) - b) * hs.k
-        }
-      }
-      applyPixel(p, r, g, b, px, 0, p.localCount ? localMods(p, x, y, w, h, m) : undefined)
-      D.writeUInt16LE(Math.round(px[0] * 65535), i * 6)
-      D.writeUInt16LE(Math.round(px[1] * 65535), i * 6 + 2)
-      D.writeUInt16LE(Math.round(px[2] * 65535), i * 6 + 4)
-    })
-
-    // Pass 2: the blurred copies detail needs (libvips' Gaussian, same sigmas as the shader's relative to the long edge).
-    const long = Math.max(w, h)
-    const blur = async (sigma: number): Promise<Buffer> =>
-      sharp(new Uint16Array(D.buffer, D.byteOffset, D.length / 2), { raw: { width: w, height: h, channels: 3 } }).blur(sigma).toColourspace('rgb16').raw({ depth: 'ushort' }).toBuffer()
-    const bs = p.detail ? await blur(Math.max(0.8, SIGMA_SMALL * long)) : null
-    const bl = p.detail ? await blur(SIGMA_LARGE * long) : null
-
-    // Pass 3 (the shader's final pass): detail + vignette -> output.
-    const out = Buffer.alloc(w * h * 3 * (tiff ? 2 : 1))
-    const dv = new Float32Array(3), sv = new Float32Array(3), lv = new Float32Array(3)
-    m.gain = [1, 1, 1]
-    m.sat = 1
-    m.clarity = 0
-    m.blur = 0
-    await inChunks(w * h, (i) => {
-      const x = (i % w) + 0.5, y = Math.floor(i / w) + 0.5
-      for (let c = 0; c < 3; c++) {
-        dv[c] = D.readUInt16LE(i * 6 + c * 2) / 65535
-        if (bs && bl) {
-          sv[c] = bs.readUInt16LE(i * 6 + c * 2) / 65535
-          lv[c] = bl.readUInt16LE(i * 6 + c * 2) / 65535
-        }
-      }
-      if (p.detail && p.localCount) localMods(p, x, y, w, h, m)
-      finishPixel(p, x / w, y / h, dv, bs && sv, bl && lv, m)
-      writePx(out, i, dv, tiff)
-    })
+    const out = await pipeline(read, w, h, this.get(shotId).recipe, this.base(shotId), tiff)
 
     // 16-bit raw input must be a Uint16Array: that's how sharp knows the depth.
     const img = sharp(tiff ? new Uint16Array(out.buffer, out.byteOffset, out.length / 2) : out, { raw: { width: w, height: h, channels: 3 } }).withIccProfile('srgb')
@@ -358,6 +355,96 @@ export class GradeService {
       await exiftool.write(dest, {}, args).catch(() => undefined)
     }
   }
+}
+
+/** Dodge and burn masks for a w x h image, rendered (by librsvg) at `scale` of its size; bilinear readers in 0..1. */
+async function strokeMasks(rc: Recipe, w: number, h: number, scale: number): Promise<((x: number, y: number) => number)[] | null> {
+  if (!rc.strokes?.length) return null
+  const mw = Math.max(1, Math.round(w * scale)), mh = Math.max(1, Math.round(h * scale))
+  const svgs = strokeSvgs(rc.strokes, mw, mh)
+  return Promise.all(
+    [svgs.dodge, svgs.burn].map(async (svg) => {
+      const data = await sharp(Buffer.from(svg)).resize(mw, mh).greyscale().raw().toBuffer()
+      return (x: number, y: number): number => {
+        const fx = Math.min(mw - 1, Math.max(0, x * scale - 0.5)), fy = Math.min(mh - 1, Math.max(0, y * scale - 0.5))
+        const x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(mw - 1, x0 + 1), y1 = Math.min(mh - 1, y0 + 1), ax = fx - x0, ay = fy - y0
+        const v = (xx: number, yy: number): number => data[yy * mw + xx]
+        return ((v(x0, y0) * (1 - ax) + v(x1, y0) * ax) * (1 - ay) + (v(x0, y1) * (1 - ax) + v(x1, y1) * ax) * ay) / 255
+      }
+    })
+  )
+}
+
+/**
+ * The full pipeline on a linear image (the shader's passes, on the CPU): spot fixes, radials, dodge & burn, per-pixel
+ * grade -> blurred copies for detail -> detail + vignette. Returns display-space RGB, 8-bit or 16-bit LE.
+ */
+async function pipeline(read: (i: number, c: number) => number, w: number, h: number, rc: Recipe, base: Base, sixteen: boolean): Promise<Buffer> {
+  const p = prepare(rc, base)
+  const masks = await strokeMasks(rc, w, h, Math.min(1, 1024 / Math.max(w, h)))
+  const sample: Sampler = (x, y, o) => {
+    const j = Math.min(h - 1, Math.max(0, Math.floor(y))) * w + Math.min(w - 1, Math.max(0, Math.floor(x)))
+    o[0] = read(j, 0)
+    o[1] = read(j, 1)
+    o[2] = read(j, 2)
+  }
+
+  // Pass 1 (the shader's grade pass) -> display-space 16-bit D.
+  const D = Buffer.alloc(w * h * 6)
+  const px = new Float32Array(3), c = new Float32Array(3)
+  const m: Mods = { gain: [1, 1, 1], sat: 1, clarity: 0, blur: 0 }
+  const plain: Mods = { gain: [1, 1, 1], sat: 1, clarity: 0, blur: 0 }
+  await inChunks(w * h, (i) => {
+    const x = (i % w) + 0.5, y = Math.floor(i / w) + 0.5
+    c[0] = read(i, 0)
+    c[1] = read(i, 1)
+    c[2] = read(i, 2)
+    if (p.spotCount) spotPixel(p, x, y, w, h, sample, c)
+    let mods: Mods | undefined = p.localCount ? localMods(p, x, y, w, h, m) : undefined
+    if (masks) {
+      if (!mods) {
+        plain.gain[0] = plain.gain[1] = plain.gain[2] = 1
+        mods = plain
+      }
+      const e = Math.pow(2, DB_EV * (masks[0](x, y) - masks[1](x, y)))
+      mods.gain[0] *= e
+      mods.gain[1] *= e
+      mods.gain[2] *= e
+    }
+    applyPixel(p, c[0], c[1], c[2], px, 0, mods)
+    D.writeUInt16LE(Math.round(px[0] * 65535), i * 6)
+    D.writeUInt16LE(Math.round(px[1] * 65535), i * 6 + 2)
+    D.writeUInt16LE(Math.round(px[2] * 65535), i * 6 + 4)
+  })
+
+  // Pass 2: the blurred copies detail needs (libvips' Gaussian, same sigmas as the shader's relative to the long edge).
+  const long = Math.max(w, h)
+  const blur = async (sigma: number): Promise<Buffer> =>
+    sharp(new Uint16Array(D.buffer, D.byteOffset, D.length / 2), { raw: { width: w, height: h, channels: 3 } }).blur(sigma).toColourspace('rgb16').raw({ depth: 'ushort' }).toBuffer()
+  const bs = p.detail ? await blur(Math.max(0.8, SIGMA_SMALL * long)) : null
+  const bl = p.detail ? await blur(SIGMA_LARGE * long) : null
+
+  // Pass 3 (the shader's final pass): detail + vignette -> output.
+  const out = Buffer.alloc(w * h * 3 * (sixteen ? 2 : 1))
+  const dv = new Float32Array(3), sv = new Float32Array(3), lv = new Float32Array(3)
+  m.gain = [1, 1, 1]
+  m.sat = 1
+  m.clarity = 0
+  m.blur = 0
+  await inChunks(w * h, (i) => {
+    const x = (i % w) + 0.5, y = Math.floor(i / w) + 0.5
+    for (let k = 0; k < 3; k++) {
+      dv[k] = D.readUInt16LE(i * 6 + k * 2) / 65535
+      if (bs && bl) {
+        sv[k] = bs.readUInt16LE(i * 6 + k * 2) / 65535
+        lv[k] = bl.readUInt16LE(i * 6 + k * 2) / 65535
+      }
+    }
+    if (p.detail && p.localCount) localMods(p, x, y, w, h, m)
+    finishPixel(p, x / w, y / h, dv, bs && sv, bl && lv, m)
+    writePx(out, i, dv, sixteen)
+  })
+  return out
 }
 
 /** Runs `fn` for 0..n-1 in slices, yielding to the event loop between them so the API stays responsive during export. */
@@ -414,16 +501,34 @@ async function toJpeg(disp: Float32Array, w: number, h: number, edge: number, q:
 }
 
 
-/** A faint labelled 10% grid over a preview, so a vision model can name positions (x 0..1 left to right, y top to bottom). */
-async function withGrid(jpeg: Buffer): Promise<Buffer> {
+/** Over a model preview: a faint labelled 10% grid (x 0..1 left to right, y top to bottom), and optionally the current
+ *  tools outlined and numbered (L1.. radials, S1.. spots, D1/B1.. dodge/burn strokes) so the model can review them. */
+async function annotate(jpeg: Buffer, tools: Recipe | null, grid: boolean): Promise<Buffer> {
   const m = await sharp(jpeg).metadata()
-  const W = m.width ?? 1024, H = m.height ?? 683
-  let lines = ''
-  for (let i = 1; i < 10; i++) {
-    const x = (W * i) / 10, y = (H * i) / 10, t = (i / 10).toFixed(1)
-    lines += `<line x1="${x}" y1="0" x2="${x}" y2="${H}"/><line x1="0" y1="${y}" x2="${W}" y2="${y}"/>`
-    lines += `<text x="${x + 3}" y="14">x${t}</text><text x="3" y="${y - 3}">y${t}</text>`
-  }
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><g stroke="rgba(255,255,255,0.35)" stroke-width="1">${lines.replace(/<text[^>]*>[^<]*<\/text>/g, '')}</g><g font-family="sans-serif" font-size="12" fill="rgba(255,255,255,0.85)" stroke="rgba(0,0,0,0.6)" stroke-width="0.6" paint-order="stroke">${(lines.match(/<text[^>]*>[^<]*<\/text>/g) ?? []).join('')}</g></svg>`
+  const W = m.width ?? 1024, H = m.height ?? 683, long = Math.max(W, H)
+  let lines = '', labels = '', shapes = ''
+  if (grid)
+    for (let i = 1; i < 10; i++) {
+      const x = (W * i) / 10, y = (H * i) / 10, t = (i / 10).toFixed(1)
+      lines += `<line x1="${x}" y1="0" x2="${x}" y2="${H}"/><line x1="0" y1="${y}" x2="${W}" y2="${y}"/>`
+      labels += `<text x="${x + 3}" y="14">x${t}</text><text x="3" y="${y - 3}">y${t}</text>`
+    }
+  const tag = (x: number, y: number, t: string, colour: string): string =>
+    `<text x="${x}" y="${y}" fill="${colour}" font-weight="bold">${t}</text>`
+  tools?.local?.forEach((l, i) => {
+    shapes += `<circle cx="${l.x * W}" cy="${l.y * H}" r="${l.r * long}" fill="none" stroke="#f2b134" stroke-width="2" stroke-dasharray="${l.invert ? '8 5' : '0'}"/>`
+    labels += tag(l.x * W + 4, l.y * H - 4, `L${i + 1}`, '#f2b134')
+  })
+  tools?.spots?.forEach((sp, i) => {
+    shapes += `<circle cx="${sp.x * W}" cy="${sp.y * H}" r="${Math.max(4, sp.r * long)}" fill="none" stroke="#5ba7f7" stroke-width="2"/>`
+    if (sp.mode !== 'fill') shapes += `<line x1="${sp.x * W}" y1="${sp.y * H}" x2="${sp.sx * W}" y2="${sp.sy * H}" stroke="#5ba7f7" stroke-dasharray="3 3"/><circle cx="${sp.sx * W}" cy="${sp.sy * H}" r="${Math.max(4, sp.r * long)}" fill="none" stroke="#5ba7f7" stroke-dasharray="3 3"/>`
+    labels += tag(sp.x * W + 6, sp.y * H + 4, `S${i + 1}`, '#5ba7f7')
+  })
+  tools?.strokes?.forEach((st, i) => {
+    const c = st.amount > 0 ? '#ffffff' : '#ff6b6b'
+    shapes += `<polyline points="${st.pts.map(([x, y]) => `${x * W},${y * H}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-dasharray="4 3"/>`
+    labels += tag(st.pts[0][0] * W + 4, st.pts[0][1] * H - 4, `${st.amount > 0 ? 'D' : 'B'}${i + 1}`, c)
+  })
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><g stroke="rgba(255,255,255,0.35)" stroke-width="1">${lines}</g>${shapes}<g font-family="sans-serif" font-size="12" fill="rgba(255,255,255,0.85)" stroke="rgba(0,0,0,0.6)" stroke-width="0.6" paint-order="stroke">${labels}</g></svg>`
   return sharp(jpeg).composite([{ input: Buffer.from(svg), top: 0, left: 0 }]).jpeg({ quality: 85 }).toBuffer()
 }

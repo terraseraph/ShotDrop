@@ -98,10 +98,17 @@ export class AiGrader {
   }
 
   /** Local retouching with coordinates: vignette, radial adjustments (incl. blur), spot heals, detail. */
-  async retouch(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; source: 'raw' | 'jpeg' }): Promise<{ recipe: Recipe; model: string }> {
-    const text = [this.context(o), o.note ? `The photographer asks: ${o.note}` : 'No specific request: make the retouching you think the photo needs, or none.'].join('\n')
-    const r = await this.ask(o.modelId, RETOUCH_SYSTEM, text, o.jpeg, 2500)
-    return { recipe: sanitize(r.json), model: r.model }
+  async retouch(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; source: 'raw' | 'jpeg'; review: boolean }): Promise<{ recipe: Recipe; model: string; done: boolean }> {
+    const text = [
+      this.context(o),
+      `Mood to keep: ${o.look}`,
+      o.note ? `The photographer asks: ${o.note}` : 'No specific request: make the retouching you think the photo needs, or none.',
+      o.review
+        ? 'REVIEW PASS. The image above already has the current recipe applied, with your tools outlined and numbered (L = radial, S = spot with its dashed source, D/B = dodge/burn stroke). Check each against the request and the mood: a mark still visible (add or keep a spot on it; spots snap to marks); a heal that copied the wrong texture or left a visible patch; a spot sitting on blank wall with no mark under it (remove it); radials too strong, too weak or misplaced; anything missed. Return the complete corrected set of tools (it replaces the current one), and "done": true if nothing needs changing.'
+        : ''
+    ].filter(Boolean).join('\n')
+    const r = await this.ask(o.modelId, RETOUCH_SYSTEM, text, o.jpeg, 3000)
+    return { recipe: sanitize(r.json), model: r.model, done: r.json?.done === true }
   }
 }
 
@@ -164,8 +171,9 @@ async function callModel(m: AiModel, key: string, system: string, text: string, 
   return choice?.message?.content ?? ''
 }
 
-const LOOKS_SYSTEM = `You are a photo stylist. Suggest 4 distinct looks that would suit this photo (for example warm and soft, moody, film, black and white), each as a named style a beginner can pick from a gallery.
-Each look is only the creative part of a recipe: never include exposure, temp or tint (the photo's own corrections stay). You may use:
+const LOOKS_SYSTEM = `You are a photo stylist. Suggest 4 distinct looks that would suit this photo, each as a named style a beginner can pick from a gallery.
+Make them varied and not drab: at least one vivid and colourful, one warm, one moody or cool, and one soft or black and white. Flattering skin always.
+Each look is the creative part of a recipe: never include exposure. "temp" and "tint" (-40..40) are a colour shift ADDED to the photo's corrected white balance (e.g. temp 20 = warmer, tint 15 = rosier, temp -20 = cooler); use them to give each look its own colour. You may use:
 contrast, highlights, shadows, whites, blacks, vibrance, saturation (-100..100); clarity (-100..100, local contrast; negative is soft and glowy); sharpen (0..100);
 hsl per band (${HSL_BANDS.join(', ')}) {"h","s","l"} -100..100; grade {"shadows"|"midtones"|"highlights": {"hue": 0-360, "sat": 0-100}, "balance": -100..100};
 vignette {"amount": -100..100 (negative darkens edges), "midpoint": 0..100, "feather": 0..100}.
@@ -176,7 +184,8 @@ const RETOUCH_SYSTEM = `You are a retoucher placing local edits on a photo. The 
 Tools (all optional; return only what helps, an empty object is fine):
 - "vignette": {"amount": -100..100 (negative darkens the edges), "midpoint": 0..100, "feather": 0..100}
 - "local": up to 6 radial adjustments [{"x","y": centre 0..1, "r": radius as a fraction of the photo's long edge 0.02..1, "feather": 0..100, "invert": true to affect everything OUTSIDE the circle (e.g. darken or blur the background around a subject), "exposure": -3..3 EV, "temp": -100..100, "saturation": -100..100, "clarity": -100..100 (negative softens skin), "blur": 0..100, "label": "what it does"}]
-- "spots": up to 12 spot heals for small blemishes or distractions [{"x","y","r": radius 0.004..0.05 of the long edge}] (a nearby source patch is picked automatically)
+- "spots": up to 12 spot fixes for small blemishes, marks or distractions [{"x","y","r": radius 0.004..0.05 of the long edge, "mode": "fill" or "heal"}]. Use "fill" on flat or smooth areas (walls, missing paint, sky, plain fabric, smooth skin): it paints the area in from its own surroundings. Use "heal" on textured areas (fabric weave, wood, textured skin): it copies a matching nearby patch, picked automatically. Positions only need to be close: each spot snaps onto the nearest mark within about 0.03 and resizes to fit, and switches to "heal" automatically if its surroundings are busy, so do place spots on marks even when they sit near hair. Never place a spot ON hair, eyes, lips or a hard edge itself.
+- "strokes": dodge and burn, up to 10 soft brush strokes [{"pts": [[x,y], ...] (2-12 points along the stroke), "r": brush radius 0.005..0.1 of the long edge, "amount": -60..60 (positive dodges = lightens, negative burns = darkens), "soft": 0..100}]. Classic uses: lift the light side of a face or body contour, deepen shadows along curves to sculpt, darken distracting bright patches. Keep amounts gentle (10-35).
 - "sharpen": 0..100, "clarity": -100..100 (whole photo)
 Keep it subtle and natural. Never place spots on eyes, lips or hair edges. Reply with JSON only:
-{"vignette": {...}, "local": [...], "spots": [...], "sharpen": 0, "reason": "one or two plain sentences for a beginner"}`
+{"vignette": {...}, "local": [...], "spots": [...], "strokes": [...], "sharpen": 0, "done": false, "reason": "one or two plain sentences for a beginner"}`

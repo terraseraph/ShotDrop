@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { MAX_LOCAL, MAX_SPOTS, autoSource, type Radial, type Recipe, type Spot } from '@shared/grade'
+import { MAX_LOCAL, MAX_SPOTS, MAX_STROKES, planSpot, snapSpot, type Radial, type Recipe, type Sampler, type Spot, type Stroke } from '@shared/grade'
 import { Icon } from '../Icon'
 import { Slider } from './Slider'
 
-export type Sel = { kind: 'local' | 'spot'; i: number } | null
-export type Adding = 'radial' | 'spot' | null
+export type Sel = { kind: 'local' | 'spot' | 'stroke'; i: number } | null
+export type Adding = 'radial' | 'spot' | 'dodge' | 'burn' | null
+export interface Brush { size: number; strength: number; soft: number } // size % of long edge, strength 0..100, soft 0..100
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v))
 
@@ -18,66 +19,119 @@ interface PanelProps {
   setSel: (s: Sel) => void
   adding: Adding
   setAdding: (a: Adding) => void
+  brush: Brush
+  setBrush: (b: Brush) => void
+  /** Reads the working image, for heal source search. */
+  sampler: { sample: Sampler; w: number; h: number } | null
   aiReady: boolean
   aiBusy: boolean
   reason: string | null
-  onAi: (note: string) => void
+  onAi: (note: string, passes: number) => void
 }
 
-/** Retouch tab: AI retouch, manual radials and spot heals, and the selected tool's settings. */
+const PASSES_KEY = 'shotdrop.edit.passes'
+
+/** Retouch tab: AI retouch, radials, spot fixes, dodge & burn, and the selected tool's settings. */
 export function RetouchPanel(p: PanelProps) {
   const [note, setNote] = useState('')
+  const [passes, setPasses] = useState(() => {
+    try {
+      return Math.min(3, Math.max(1, Number(localStorage.getItem(PASSES_KEY)) || 2))
+    } catch {
+      return 2
+    }
+  })
   const locals = p.recipe.local ?? []
   const spots = p.recipe.spots ?? []
+  const strokes = p.recipe.strokes ?? []
   const setLocal = (i: number, patch: Partial<Radial>): void =>
     p.update((r) => ({ ...r, local: (r.local ?? []).map((l, j) => (j === i ? { ...l, ...patch } : l)) }))
-  const removeLocal = (i: number): void => {
-    p.update((r) => ({ ...r, local: (r.local ?? []).filter((_, j) => j !== i) }))
-    p.setSel(null)
-  }
-  const removeSpot = (i: number): void => {
-    p.update((r) => ({ ...r, spots: (r.spots ?? []).filter((_, j) => j !== i) }))
+  const setSpot = (i: number, patch: Partial<Spot>): void =>
+    p.update((r) => ({ ...r, spots: (r.spots ?? []).map((s, j) => (j === i ? { ...s, ...patch } : s)) }))
+  const remove = (kind: 'local' | 'spots' | 'strokes', i: number): void => {
+    p.update((r) => ({ ...r, [kind]: ((r[kind] as unknown[]) ?? []).filter((_, j) => j !== i) }))
     p.setSel(null)
   }
   const sl = p.sel?.kind === 'local' ? locals[p.sel.i] : undefined
   const sp = p.sel?.kind === 'spot' ? spots[p.sel.i] : undefined
+  const st = p.sel?.kind === 'stroke' ? strokes[p.sel.i] : undefined
+  const brushing = p.adding === 'dodge' || p.adding === 'burn'
+
+  const item = (kind: Sel extends null ? never : NonNullable<Sel>['kind'], i: number, label: string, dot: string, listKey: 'local' | 'spots' | 'strokes') => (
+    <button key={`${kind}${i}`} className={`rt-item ${p.sel?.kind === kind && p.sel.i === i ? 'on' : ''}`} onClick={() => p.setSel({ kind, i })}>
+      <span className={`rt-dot ${dot}`} />
+      <span className="rt-label">{label}</span>
+      <span className="rt-x" role="button" aria-label="Remove" onClick={(e) => { e.stopPropagation(); remove(listKey, i) }}><Icon name="close" size={11} /></span>
+    </button>
+  )
 
   return (
     <div className="rt">
       <section className="ep-ai rt-ai">
-        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={600} placeholder="What should AI fix? e.g. “soften the background, remove the mark on her shoulder” (optional)" aria-label="Retouch request" />
-        <button className="tb primary ep-ai-go" disabled={!p.aiReady || p.aiBusy} onClick={() => p.onAi(note)} title={p.aiReady ? 'AI places vignette, radial adjustments and spot heals' : 'Add an AI key under Adjust first'}>
-          {p.aiBusy ? <><span className="spin dark" /> Retouching…</> : <><Icon name="edit" size={14} /> AI retouch</>}
-        </button>
+        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={600} placeholder="What should AI fix? e.g. “soften the background, fill the missing paint on the wall” (optional)" aria-label="Retouch request" />
+        <div className="rt-ai-row">
+          <button className="tb primary ep-ai-go" disabled={!p.aiReady || p.aiBusy} onClick={() => p.onAi(note, passes)} title={p.aiReady ? 'AI places vignette, radials, spot fixes and dodge & burn' : 'Add an AI key under Adjust first'}>
+            {p.aiBusy ? <><span className="spin dark" /> Retouching…</> : <><Icon name="edit" size={14} /> AI retouch</>}
+          </button>
+          <div className="seg rt-passes" role="radiogroup" aria-label="AI passes" title="Passes: after the first, AI reviews its own result and corrects it">
+            {[1, 2, 3].map((n) => (
+              <button
+                key={n}
+                role="radio"
+                aria-checked={passes === n}
+                className={passes === n ? 'on' : ''}
+                onClick={() => {
+                  setPasses(n)
+                  try {
+                    localStorage.setItem(PASSES_KEY, String(n))
+                  } catch {
+                    /* not remembered */
+                  }
+                }}
+              >
+                {n}×
+              </button>
+            ))}
+          </div>
+        </div>
         <AnimatePresence>{p.reason && <motion.p className="ep-reason" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>{p.reason}</motion.p>}</AnimatePresence>
       </section>
 
-      <div className="rt-tools">
+      <div className="rt-tools four">
         <button className={`tb ${p.adding === 'radial' ? 'on' : ''}`} disabled={locals.length >= MAX_LOCAL} onClick={() => p.setAdding(p.adding === 'radial' ? null : 'radial')}>
           <Icon name="plus" size={13} /> Radial
         </button>
         <button className={`tb ${p.adding === 'spot' ? 'on' : ''}`} disabled={spots.length >= MAX_SPOTS} onClick={() => p.setAdding(p.adding === 'spot' ? null : 'spot')}>
-          <Icon name="plus" size={13} /> Spot heal
+          <Icon name="plus" size={13} /> Spot fix
+        </button>
+        <button className={`tb ${p.adding === 'dodge' ? 'on' : ''}`} disabled={strokes.length >= MAX_STROKES} onClick={() => p.setAdding(p.adding === 'dodge' ? null : 'dodge')} title="Brush to lighten">
+          <span className="rt-sw dodge" /> Dodge
+        </button>
+        <button className={`tb ${p.adding === 'burn' ? 'on' : ''}`} disabled={strokes.length >= MAX_STROKES} onClick={() => p.setAdding(p.adding === 'burn' ? null : 'burn')} title="Brush to darken">
+          <span className="rt-sw burn" /> Burn
         </button>
       </div>
-      {p.adding && <p className="rt-hint">Click the photo to place a {p.adding === 'radial' ? 'radial adjustment' : 'spot heal'}.</p>}
+      {p.adding === 'radial' && <p className="rt-hint">Click the photo to place a radial adjustment.</p>}
+      {p.adding === 'spot' && <p className="rt-hint">Click a mark or blemish. ShotDrop finds a matching patch nearby.</p>}
+      {brushing && (
+        <div className="rt-props">
+          <p className="rt-hint">Paint on the photo to {p.adding === 'dodge' ? 'lighten' : 'darken'}. Each stroke can be removed below.</p>
+          <Slider label="Brush size" value={p.brush.size} min={0.5} max={15} step={0.5} reset={3} fmt={(v) => `${v}%`} onChange={(v) => p.setBrush({ ...p.brush, size: v })} />
+          <Slider label="Strength" value={p.brush.strength} min={5} max={100} reset={30} onChange={(v) => p.setBrush({ ...p.brush, strength: v })} />
+          <Slider label="Softness" value={p.brush.soft} min={0} max={100} reset={60} onChange={(v) => p.setBrush({ ...p.brush, soft: v })} />
+        </div>
+      )}
 
       <div className="rt-list">
-        {locals.map((l, i) => (
-          <button key={`l${i}`} className={`rt-item ${p.sel?.kind === 'local' && p.sel.i === i ? 'on' : ''}`} onClick={() => p.setSel({ kind: 'local', i })}>
-            <span className="rt-dot radial" />
-            <span className="rt-label">{l.label || `Radial ${i + 1}`}</span>
-            <span className="rt-x" role="button" aria-label="Remove" onClick={(e) => { e.stopPropagation(); removeLocal(i) }}><Icon name="close" size={11} /></span>
+        {locals.map((l, i) => item('local', i, l.label || `Radial ${i + 1}`, 'radial', 'local'))}
+        {spots.map((s, i) => item('spot', i, `${s.mode === 'fill' ? 'Fill' : 'Heal'} ${i + 1}`, 'spot', 'spots'))}
+        {strokes.map((s, i) => item('stroke', i, `${s.amount > 0 ? 'Dodge' : 'Burn'} ${i + 1}`, s.amount > 0 ? 'dodge' : 'burn', 'strokes'))}
+        {!locals.length && !spots.length && !strokes.length && <p className="lk-empty">No local edits yet. Use AI retouch, or add a radial, spot fix or dodge & burn.</p>}
+        {strokes.length > 1 && (
+          <button className="tb rt-clear" onClick={() => { p.update((r) => ({ ...r, strokes: [] })); p.setSel(null) }}>
+            Clear all dodge & burn
           </button>
-        ))}
-        {spots.map((_, i) => (
-          <button key={`s${i}`} className={`rt-item ${p.sel?.kind === 'spot' && p.sel.i === i ? 'on' : ''}`} onClick={() => p.setSel({ kind: 'spot', i })}>
-            <span className="rt-dot spot" />
-            <span className="rt-label">Spot {i + 1}</span>
-            <span className="rt-x" role="button" aria-label="Remove" onClick={(e) => { e.stopPropagation(); removeSpot(i) }}><Icon name="close" size={11} /></span>
-          </button>
-        ))}
-        {!locals.length && !spots.length && <p className="lk-empty">No local edits yet. Use AI retouch, or add a radial or spot heal.</p>}
+        )}
       </div>
 
       {sl && p.sel && (
@@ -96,6 +150,10 @@ export function RetouchPanel(p: PanelProps) {
       )}
       {sp && p.sel && (
         <div className="rt-props">
+          <div className="seg rt-mode" role="radiogroup" aria-label="Spot fix mode">
+            <button role="radio" aria-checked={sp.mode !== 'fill'} className={sp.mode !== 'fill' ? 'on' : ''} onClick={() => setSpot(p.sel!.i, { mode: undefined })} title="Copy a matching nearby patch (textured areas)">Heal</button>
+            <button role="radio" aria-checked={sp.mode === 'fill'} className={sp.mode === 'fill' ? 'on' : ''} onClick={() => setSpot(p.sel!.i, { mode: 'fill' })} title="Paint in from the surroundings (walls, sky, plain fabric)">Smooth fill</button>
+          </div>
           <Slider
             label="Size"
             value={Math.round(sp.r * 1000)}
@@ -103,9 +161,36 @@ export function RetouchPanel(p: PanelProps) {
             max={80}
             reset={15}
             fmt={(v) => `${(v / 10).toFixed(1)}%`}
-            onChange={(v) => p.update((r) => ({ ...r, spots: (r.spots ?? []).map((s, j) => (j === p.sel!.i ? { ...s, r: v / 1000 } : s)) }))}
+            onChange={(v) => setSpot(p.sel!.i, { r: v / 1000 })}
           />
-          <p className="rt-hint">Drag the dashed circle to choose where the patch comes from.</p>
+          {sp.mode !== 'fill' && (
+            <>
+              <button className="tb rt-find" disabled={!p.sampler} onClick={() => p.sampler && setSpot(p.sel!.i, planSpot(sp, p.sampler.w, p.sampler.h, p.sampler.sample))}>
+                <Icon name="refresh" size={13} /> Find a better source
+              </button>
+              <p className="rt-hint">Or drag the dashed circle to choose where the patch comes from.</p>
+            </>
+          )}
+        </div>
+      )}
+      {st && p.sel && (
+        <div className="rt-props">
+          <Slider
+            label="Strength"
+            value={Math.abs(st.amount)}
+            min={5}
+            max={100}
+            reset={30}
+            onChange={(v) => p.update((r) => ({ ...r, strokes: (r.strokes ?? []).map((s, j) => (j === p.sel!.i ? { ...s, amount: Math.sign(s.amount) * v } : s)) }))}
+          />
+          <Slider
+            label="Softness"
+            value={st.soft ?? 60}
+            min={0}
+            max={100}
+            reset={60}
+            onChange={(v) => p.update((r) => ({ ...r, strokes: (r.strokes ?? []).map((s, j) => (j === p.sel!.i ? { ...s, soft: v } : s)) }))}
+          />
         </div>
       )}
     </div>
@@ -124,15 +209,20 @@ interface OverlayProps {
   setSel: (s: Sel) => void
   adding: Adding
   setAdding: (a: Adding) => void
+  brush: Brush
+  sampler: { sample: Sampler; w: number; h: number } | null
 }
 
 type Drag = { what: 'center' | 'edge' | 'spot' | 'source'; kind: 'local' | 'spot'; i: number }
 
-/** Handles for the radials and spot heals, drawn over the photo where object-fit: contain puts it. */
+/** Handles for the radials, spot fixes and dodge & burn strokes, drawn over the photo where object-fit: contain puts it. */
 export function RetouchOverlay(o: OverlayProps) {
   const box = useRef<SVGSVGElement>(null)
   const [size, setSize] = useState({ cw: 0, ch: 0 })
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
+  const [live, setLive] = useState<[number, number][] | null>(null)
   const drag = useRef<Drag | null>(null)
+  const painting = useRef<[number, number][] | null>(null)
 
   useEffect(() => {
     const el = box.current
@@ -153,19 +243,30 @@ export function RetouchOverlay(o: OverlayProps) {
     const r = box.current!.getBoundingClientRect()
     return { x: (e.clientX - r.left - ox) / dw, y: (e.clientY - r.top - oy) / dh }
   }
+  const brushing = o.adding === 'dodge' || o.adding === 'burn'
+  const plan = (s: Spot, keepSource = false): Spot => (o.sampler && s.mode !== 'fill' ? { ...s, ...planSpot(s, o.sampler.w, o.sampler.h, o.sampler.sample, keepSource) } : s)
 
   const down = (e: React.PointerEvent): void => {
+    const { x, y } = toImg(e)
+    if (brushing) {
+      if (x < 0 || x > 1 || y < 0 || y > 1) return
+      painting.current = [[clamp01(x), clamp01(y)]]
+      setLive(painting.current)
+      box.current?.setPointerCapture(e.pointerId)
+      return
+    }
     if (!o.adding) {
       o.setSel(null)
       return
     }
-    const { x, y } = toImg(e)
     if (x < 0 || x > 1 || y < 0 || y > 1) return
     if (o.adding === 'radial') {
       o.update((r) => ({ ...r, local: [...(r.local ?? []), { x, y, r: 0.2, feather: 60, exposure: 0.3 }] }))
       o.setSel({ kind: 'local', i: o.recipe.local?.length ?? 0 })
-    } else {
-      const s: Spot = { x, y, r: 0.015, ...autoSource({ x, y, r: 0.015 }) }
+    } else if (o.adding === 'spot') {
+      // Snap onto the mark under the click (and size to it); heal where the surroundings are busy, else fill.
+      const sn = o.sampler ? snapSpot({ x, y, r: 0.012 }, o.sampler.w, o.sampler.h, o.sampler.sample, 0.015) : { x, y, r: 0.015, busy: true, found: false }
+      const s = plan({ x: sn.x, y: sn.y, r: sn.r, sx: sn.x, sy: sn.y, mode: sn.busy ? undefined : 'fill' })
       o.update((r) => ({ ...r, spots: [...(r.spots ?? []), s] }))
       o.setSel({ kind: 'spot', i: o.recipe.spots?.length ?? 0 })
     }
@@ -173,15 +274,26 @@ export function RetouchOverlay(o: OverlayProps) {
   }
 
   const start = (d: Drag) => (e: React.PointerEvent): void => {
+    if (brushing) return
     e.stopPropagation()
     drag.current = d
     o.setSel({ kind: d.kind, i: d.i })
     box.current?.setPointerCapture(e.pointerId)
   }
   const move = (e: React.PointerEvent): void => {
+    const { x, y } = toImg(e)
+    if (brushing) setCursor({ x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY })
+    if (painting.current) {
+      const last = painting.current[painting.current.length - 1]
+      // Keep points about a quarter brush apart: smooth strokes, small recipes.
+      if (Math.hypot((x - last[0]) * dw, (y - last[1]) * dh) > Math.max(2, (o.brush.size / 100) * long * 0.25)) {
+        painting.current = [...painting.current, [clamp01(x), clamp01(y)]]
+        setLive(painting.current)
+      }
+      return
+    }
     const d = drag.current
     if (!d) return
-    const { x, y } = toImg(e)
     const cx = clamp01(x), cy = clamp01(y)
     o.update((r) => {
       if (d.kind === 'local') {
@@ -205,12 +317,54 @@ export function RetouchOverlay(o: OverlayProps) {
     })
   }
   const up = (e: React.PointerEvent): void => {
+    if (painting.current) {
+      const pts = painting.current.slice(0, 400)
+      painting.current = null
+      setLive(null)
+      const stroke: Stroke = { pts, r: o.brush.size / 100 / 2, amount: (o.adding === 'burn' ? -1 : 1) * o.brush.strength, soft: o.brush.soft }
+      o.update((r) => ({ ...r, strokes: [...(r.strokes ?? []), stroke] }))
+    }
+    const d = drag.current
     drag.current = null
     box.current?.releasePointerCapture?.(e.pointerId)
+    // A moved spot looks for a new source; a moved source keeps its place and just re-matches colour.
+    if (d?.kind === 'spot') o.update((r) => ({ ...r, spots: (r.spots ?? []).map((s, j) => (j === d.i ? plan(s, d.what === 'source') : s)) }))
   }
 
   return (
-    <svg ref={box} className={`rt-overlay ${o.adding ? 'adding' : ''}`} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
+    <svg
+      ref={box}
+      className={`rt-overlay ${o.adding ? 'adding' : ''} ${brushing ? 'brushing' : ''}`}
+      onPointerDown={down}
+      onPointerMove={move}
+      onPointerUp={up}
+      onPointerCancel={up}
+      onPointerLeave={() => setCursor(null)}
+    >
+      {size.cw > 0 &&
+        (o.recipe.strokes ?? []).map((s, i) => {
+          const on = o.sel?.kind === 'stroke' && o.sel.i === i
+          return (
+            <polyline
+              key={`k${i}`}
+              className={`rt-stroke ${s.amount > 0 ? 'dodge' : 'burn'} ${on ? 'on' : ''}`}
+              points={(s.pts.length === 1 ? [s.pts[0], s.pts[0]] : s.pts).map(([x, y]) => `${X(x)},${Y(y)}`).join(' ')}
+              strokeWidth={on ? Math.max(2, s.r * 2 * long) : 1.5}
+              onPointerDown={(e) => {
+                if (brushing) return
+                e.stopPropagation()
+                o.setSel({ kind: 'stroke', i })
+              }}
+            />
+          )
+        })}
+      {live && (
+        <polyline
+          className={`rt-stroke live ${o.adding === 'burn' ? 'burn' : 'dodge'}`}
+          points={(live.length === 1 ? [live[0], live[0]] : live).map(([x, y]) => `${X(x)},${Y(y)}`).join(' ')}
+          strokeWidth={(o.brush.size / 100) * long}
+        />
+      )}
       {size.cw > 0 &&
         (o.recipe.local ?? []).map((l, i) => {
           const on = o.sel?.kind === 'local' && o.sel.i === i
@@ -229,13 +383,14 @@ export function RetouchOverlay(o: OverlayProps) {
           const on = o.sel?.kind === 'spot' && o.sel.i === i
           const R = Math.max(4, s.r * long)
           return (
-            <g key={`s${i}`} className={`rt-spot ${on ? 'on' : ''}`}>
-              {on && <line x1={X(s.x)} y1={Y(s.y)} x2={X(s.sx)} y2={Y(s.sy)} className="link" />}
-              {on && <circle cx={X(s.sx)} cy={Y(s.sy)} r={R} className="source" onPointerDown={start({ what: 'source', kind: 'spot', i })} />}
+            <g key={`s${i}`} className={`rt-spot ${on ? 'on' : ''} ${s.mode === 'fill' ? 'fill' : ''}`}>
+              {on && s.mode !== 'fill' && <line x1={X(s.x)} y1={Y(s.y)} x2={X(s.sx)} y2={Y(s.sy)} className="link" />}
+              {on && s.mode !== 'fill' && <circle cx={X(s.sx)} cy={Y(s.sy)} r={R} className="source" onPointerDown={start({ what: 'source', kind: 'spot', i })} />}
               <circle cx={X(s.x)} cy={Y(s.y)} r={R} className="ring" onPointerDown={start({ what: 'spot', kind: 'spot', i })} />
             </g>
           )
         })}
+      {brushing && cursor && <circle className={`rt-brush ${o.adding}`} cx={cursor.x} cy={cursor.y} r={((o.brush.size / 100) * long) / 2} />}
     </svg>
   )
 }
