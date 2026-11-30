@@ -25,7 +25,7 @@ uniform vec4 uLocals[${L4}];
 uniform int uLocalCount;
 // Weight of radial i at image-space pixel p (y down), as radialMask() in grade.ts.
 float radial(int i, vec2 p) {
-  vec4 a = uLocals[i * 3], b = uLocals[i * 3 + 1];
+  vec4 a = uLocals[i * 4], b = uLocals[i * 4 + 1];
   float d = length(p - a.xy * uSize) / (a.z * max(uSize.x, uSize.y));
   float m = a.w > 0.0 ? 1.0 - smoothstep(1.0 - a.w, 1.0, d) : (d <= 1.0 ? 1.0 : 0.0);
   return b.x > 0.5 ? 1.0 - m : m;
@@ -135,23 +135,25 @@ void main() {
   }
   // radials (localMods in grade.ts): exposure, temperature, saturation
   vec3 gm = vec3(1.0);
+  vec3 wash = vec3(0.0);
   float satMul = 1.0;
   for (int i = 0; i < ${MAX_LOCAL}; i++) {
     if (i >= uLocalCount) break;
     float k = radial(i, p);
     if (k <= 0.0) continue;
-    vec4 b = uLocals[i * 3 + 1];
-    float ex = exp2(b.y * k), t = (b.z / 100.0) * k;
-    vec3 w = vec3(exp2(0.9 * t), 1.0, exp2(-0.9 * t));
+    vec4 b = uLocals[i * 4 + 1], e = uLocals[i * 4 + 2], cw = uLocals[i * 4 + 3];
+    float ex = exp2(b.y * k), t = (b.z / 100.0) * k, tn = (e.z / 100.0) * k;
+    vec3 w = vec3(exp2(0.9 * t), exp2(-0.5 * tn), exp2(-0.9 * t));
     gm *= ex * w / lum(w);
     satMul *= 1.0 + (b.w / 100.0) * k;
+    wash += cw.rgb * k;
   }
   // dodge & burn
   if (uDBOn == 1) {
     vec2 db = texture(uDB, vUv).rg;
     gm *= exp2(${DB_EV.toFixed(2)} * (db.r - db.g));
   }
-  outColor = vec4(grade(c, gm, satMul), 1.0);
+  outColor = vec4(clamp(grade(c, gm, satMul) + wash, 0.0, 1.0), 1.0);
 }`
 
 const FRAG_BLUR = `#version 300 es
@@ -204,7 +206,7 @@ void main() {
     for (int i = 0; i < ${MAX_LOCAL}; i++) {
       if (i >= uLocalCount) break;
       float k = radial(i, img * uSize);
-      vec4 e = uLocals[i * 3 + 2];
+      vec4 e = uLocals[i * 4 + 2];
       cl += (e.x / 100.0) * k;
       blur += (e.y / 100.0) * k;
     }

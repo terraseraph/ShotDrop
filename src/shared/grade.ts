@@ -55,9 +55,13 @@ export interface Radial {
   invert?: boolean
   exposure?: number // EV, -3..3
   temp?: number // -100..100
+  tint?: number // -100 (green) .. 100 (magenta)
   saturation?: number // -100..100
   clarity?: number // -100..100
   blur?: number // 0..100
+  /** Colour wash: tints the area toward `hue` (0..360) by `colour` (0..100), keeping its brightness. */
+  hue?: number
+  colour?: number
   label?: string
 }
 
@@ -133,12 +137,15 @@ export function sanitize(r: unknown): Recipe {
       .map((l): Radial => {
         const o: Radial = { x: num(l.x, 0, 1) ?? 0.5, y: num(l.y, 0, 1) ?? 0.5, r: num(l.r, 0.01, 1) ?? 0.2, feather: num(l.feather, 0, 100) ?? 50 }
         if (l.invert === true) o.invert = true
-        const k = (key: 'exposure' | 'temp' | 'saturation' | 'clarity' | 'blur', lo: number, hi: number): void => {
+        const k = (key: 'exposure' | 'temp' | 'tint' | 'saturation' | 'clarity' | 'blur' | 'colour', lo: number, hi: number): void => {
           const v = num(l[key], lo, hi)
           if (v) o[key] = v
         }
         k('exposure', -3, 3)
         k('temp', -100, 100)
+        k('tint', -100, 100)
+        k('colour', 0, 100)
+        if (o.colour) o.hue = Math.round((((num(l.hue, -720, 720) ?? 30) % 360) + 360) % 360)
         k('saturation', -100, 100)
         k('clarity', -100, 100)
         k('blur', 0, 100)
@@ -335,7 +342,8 @@ export interface Prepared {
   sat: number
   wheels: Float32Array // 3 x rgb: shadows, midtones, highlights
   balance: number
-  /** Radials, LOCAL_STRIDE floats each: x, y, r, feather(0..1), invert(0/1), exposure(EV), temp, saturation, clarity, blur, 0, 0. */
+  /** Radials, LOCAL_STRIDE floats each (4 vec4s): x, y, r, feather(0..1) | invert(0/1), exposure(EV), temp, saturation |
+   *  clarity, blur, tint, 0 | colour wash r, g, b offsets (luminance-neutral, already scaled), 0. */
   locals: Float32Array
   localCount: number
   /** Spots, SPOT_STRIDE floats each: x, y, r, mode (0 heal, 1 fill) | sx, sy, 0, 0 | gain r, g, b, 0 (three vec4s). */
@@ -350,7 +358,7 @@ export interface Prepared {
   linLut?: Float32Array
 }
 
-export const LOCAL_STRIDE = 12
+export const LOCAL_STRIDE = 16
 export const SPOT_STRIDE = 12
 
 export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
@@ -373,7 +381,7 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
   const locals = new Float32Array(MAX_LOCAL * LOCAL_STRIDE)
   const ls = rc.local ?? []
   ls.forEach((l, i) =>
-    locals.set([l.x, l.y, l.r, (l.feather ?? 50) / 100, l.invert ? 1 : 0, l.exposure ?? 0, l.temp ?? 0, l.saturation ?? 0, l.clarity ?? 0, l.blur ?? 0, 0, 0], i * LOCAL_STRIDE)
+    locals.set([l.x, l.y, l.r, (l.feather ?? 50) / 100, l.invert ? 1 : 0, l.exposure ?? 0, l.temp ?? 0, l.saturation ?? 0, l.clarity ?? 0, l.blur ?? 0, l.tint ?? 0, 0, ...washRgb(l.hue, l.colour), 0], i * LOCAL_STRIDE)
   )
   const spots = new Float32Array(MAX_SPOTS * SPOT_STRIDE)
   const sp = rc.spots ?? []
@@ -416,13 +424,22 @@ export function radialMask(p: Prepared, i: number, px: number, py: number, w: nu
   return L[o + 4] ? 1 - m : m
 }
 
-/** Per-pixel modifiers from the radials: linear gain multipliers, a saturation factor, extra clarity, blur mix. */
-export interface Mods { gain: [number, number, number]; sat: number; clarity: number; blur: number }
+/** A radial's colour wash as a luminance-neutral RGB offset in display space. */
+export function washRgb(hue: number | undefined, colour: number | undefined): [number, number, number] {
+  if (!colour) return [0, 0, 0]
+  const [r, g, b] = hslToRgb(hue ?? 30, 1, 0.5), l = lum(r, g, b), k = (colour / 100) * 0.35
+  return [(r - l) * k, (g - l) * k, (b - l) * k]
+}
+
+/** Per-pixel modifiers from the radials: linear gain multipliers, a saturation factor, extra clarity, blur mix, colour wash. */
+export interface Mods { gain: [number, number, number]; sat: number; clarity: number; blur: number; wash?: [number, number, number] }
 export function localMods(p: Prepared, px: number, py: number, w: number, h: number, m: Mods): Mods {
   m.gain[0] = m.gain[1] = m.gain[2] = 1
   m.sat = 1
   m.clarity = 0
   m.blur = 0
+  if (!m.wash) m.wash = [0, 0, 0]
+  m.wash[0] = m.wash[1] = m.wash[2] = 0
   const L = p.locals
   for (let i = 0; i < p.localCount; i++) {
     const k = radialMask(p, i, px, py, w, h)
@@ -430,13 +447,17 @@ export function localMods(p: Prepared, px: number, py: number, w: number, h: num
     const o = i * LOCAL_STRIDE
     const e = Math.pow(2, L[o + 5] * k)
     const t = (L[o + 6] / 100) * k
-    const wr = Math.pow(2, 0.9 * t), wb = Math.pow(2, -0.9 * t), n = 1 / lum(wr, 1, wb)
+    const tn = (L[o + 10] / 100) * k
+    const wr = Math.pow(2, 0.9 * t), wg = Math.pow(2, -0.5 * tn), wb = Math.pow(2, -0.9 * t), n = 1 / lum(wr, wg, wb)
     m.gain[0] *= e * wr * n
-    m.gain[1] *= e * n
+    m.gain[1] *= e * wg * n
     m.gain[2] *= e * wb * n
     m.sat *= 1 + (L[o + 7] / 100) * k
     m.clarity += (L[o + 8] / 100) * k
     m.blur += (L[o + 9] / 100) * k
+    m.wash[0] += L[o + 12] * k
+    m.wash[1] += L[o + 13] * k
+    m.wash[2] += L[o + 14] * k
   }
   m.blur = Math.min(1, m.blur)
   return m
@@ -732,10 +753,10 @@ export function applyPixel(p: Prepared, r: number, g: number, b: number, out: Fl
   }
   const y = lum(r, g, b) - p.balance
   const ms = 1 - smooth(0, 0.5, y), mh = smooth(0.5, 1, y), mm = 1 - ms - mh
-  const w = p.wheels
-  out[o] = clamp01(r + w[0] * ms + w[3] * mm + w[6] * mh)
-  out[o + 1] = clamp01(g + w[1] * ms + w[4] * mm + w[7] * mh)
-  out[o + 2] = clamp01(b + w[2] * ms + w[5] * mm + w[8] * mh)
+  const w = p.wheels, wa = m?.wash
+  out[o] = clamp01(r + w[0] * ms + w[3] * mm + w[6] * mh + (wa ? wa[0] : 0))
+  out[o + 1] = clamp01(g + w[1] * ms + w[4] * mm + w[7] * mh + (wa ? wa[1] : 0))
+  out[o + 2] = clamp01(b + w[2] * ms + w[5] * mm + w[8] * mh + (wa ? wa[2] : 0))
 }
 
 function rgbToHslInto(r: number, g: number, b: number, o: Float64Array): void {

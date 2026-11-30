@@ -23,10 +23,11 @@ interface PanelProps {
   setBrush: (b: Brush) => void
   /** Reads the working image, for heal source search. */
   sampler: { sample: Sampler; w: number; h: number } | null
-  aiReady: boolean
-  aiBusy: boolean
-  reason: string | null
-  onAi: (note: string, passes: number) => void
+  /** Optional: the AI retouch section (Edit's AI edit covers it now). */
+  aiReady?: boolean
+  aiBusy?: boolean
+  reason?: string | null
+  onAi?: (note: string, passes: number) => void
 }
 
 const PASSES_KEY = 'shotdrop.edit.passes'
@@ -67,10 +68,10 @@ export function RetouchPanel(p: PanelProps) {
 
   return (
     <div className="rt">
-      <section className="ep-ai rt-ai">
+      {p.onAi && <section className="ep-ai rt-ai">
         <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={600} placeholder="What should AI fix? e.g. “soften the background, fill the missing paint on the wall” (optional)" aria-label="Retouch request" />
         <div className="rt-ai-row">
-          <button className="tb primary ep-ai-go" disabled={!p.aiReady || p.aiBusy} onClick={() => p.onAi(note, passes)} title={p.aiReady ? 'AI places vignette, radials, spot fixes and dodge & burn' : 'Add an AI key under Adjust first'}>
+          <button className="tb primary ep-ai-go" disabled={!p.aiReady || p.aiBusy} onClick={() => p.onAi?.(note, passes)} title={p.aiReady ? 'AI places vignette, radials, spot fixes and dodge & burn' : 'Add an AI key under Adjust first'}>
             {p.aiBusy ? <><span className="spin dark" /> Retouching…</> : <><Icon name="edit" size={14} /> AI retouch</>}
           </button>
           <div className="seg rt-passes" role="radiogroup" aria-label="AI passes" title="Passes: after the first, AI reviews its own result and corrects it">
@@ -95,7 +96,7 @@ export function RetouchPanel(p: PanelProps) {
           </div>
         </div>
         <AnimatePresence>{p.reason && <motion.p className="ep-reason" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>{p.reason}</motion.p>}</AnimatePresence>
-      </section>
+      </section>}
 
       <div className="rt-tools four">
         <button className={`tb ${p.adding === 'radial' ? 'on' : ''}`} disabled={locals.length >= MAX_LOCAL} onClick={() => p.setAdding(p.adding === 'radial' ? null : 'radial')}>
@@ -138,7 +139,14 @@ export function RetouchPanel(p: PanelProps) {
         <div className="rt-props">
           <Slider label="Exposure" value={sl.exposure ?? 0} min={-3} max={3} step={0.05} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`} onChange={(v) => setLocal(p.sel!.i, { exposure: v })} />
           <Slider label="Temp" value={sl.temp ?? 0} track="linear-gradient(90deg,#4a7fd4,#d8d8d8,#e3b23c)" onChange={(v) => setLocal(p.sel!.i, { temp: v })} />
+          <Slider label="Tint" value={sl.tint ?? 0} track="linear-gradient(90deg,#4caf6a,#d8d8d8,#c255c9)" onChange={(v) => setLocal(p.sel!.i, { tint: v })} />
           <Slider label="Saturation" value={sl.saturation ?? 0} onChange={(v) => setLocal(p.sel!.i, { saturation: v })} />
+          <div className="rt-colour">
+            <span className="ep-swatch" style={{ background: sl.colour ? `hsl(${sl.hue ?? 30} 70% 55%)` : 'var(--panel-3)' }} />
+            <span>Colour wash</span>
+          </div>
+          <Slider label="Hue" value={sl.hue ?? 30} min={0} max={360} reset={30} track="linear-gradient(90deg,hsl(0 70% 50%),hsl(60 70% 50%),hsl(120 70% 50%),hsl(180 70% 50%),hsl(240 70% 50%),hsl(300 70% 50%),hsl(360 70% 50%))" fmt={(v) => `${Math.round(v)}°`} onChange={(v) => setLocal(p.sel!.i, { hue: v, colour: sl.colour || 25 })} />
+          <Slider label="Amount" value={sl.colour ?? 0} min={0} max={100} onChange={(v) => setLocal(p.sel!.i, { colour: v, hue: sl.hue ?? 30 })} />
           <Slider label="Clarity" value={sl.clarity ?? 0} onChange={(v) => setLocal(p.sel!.i, { clarity: v })} />
           <Slider label="Blur" value={sl.blur ?? 0} min={0} max={100} onChange={(v) => setLocal(p.sel!.i, { blur: v })} />
           <Slider label="Size" value={Math.round(sl.r * 100)} min={1} max={100} reset={20} fmt={(v) => `${v}%`} onChange={(v) => setLocal(p.sel!.i, { r: v / 100 })} />

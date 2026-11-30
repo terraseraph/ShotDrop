@@ -234,3 +234,26 @@
 .rt-stroke.on { stroke-dasharray: none; opacity: 0.35; }
 .rt-stroke.live { stroke-dasharray: none; opacity: 0.3; }
 .rt-spot.fill .ring { fill: rgba(242, 177, 52, 0.12); stroke: rgba(242, 177, 52, 0.85); }
+
+/* ---- AI edit card: request + passes ---- */
+.ep-note { width: 100%; box-sizing: border-box; resize: vertical; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line-2); color: var(--text); padding: 8px; font: inherit; font-size: 12px; line-height: 1.4; }
+.ep-ai-row.three { grid-template-columns: 1fr auto auto; }
+.rt-colour { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); margin-top: 2px; }
+
+/* ---- batch ---- */
+.bk { grid-column: 1 / -1; display: grid; gap: 6px; }
+.bk-toggle { justify-content: center; background: var(--panel-2); height: 30px; }
+.bk-toggle.on { background: var(--panel-3); color: #fff; }
+.bk-mini { font-family: var(--mono); font-size: 11px; color: var(--accent); }
+.bk-panel { overflow: hidden; }
+.bk-in { display: grid; gap: 8px; padding: 10px; border-radius: var(--radius-lg); background: var(--panel); border: 1px solid var(--line); }
+.bk-scope { display: grid; grid-template-columns: repeat(3, 1fr); }
+.bk-scope > button, .bk-mode > button { font-size: 12px; padding: 0 6px; }
+.bk-scope > button.on, .bk-mode > button.on { background: var(--panel-3); color: #fff; }
+.bk-n { color: var(--faint); font-family: var(--mono); font-size: 10.5px; }
+.bk-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
+.bk-row .tb { justify-content: center; height: 30px; }
+.bk-note { margin: 0; font-size: 11.5px; color: var(--faint); line-height: 1.35; }
+.bk-job { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; font-size: 12px; color: var(--text-2); }
+.bk-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--panel-3); overflow: hidden; }
+.bk-bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.3s var(--ease-out); }

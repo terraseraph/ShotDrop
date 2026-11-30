@@ -363,7 +363,7 @@ export default function App() {
                 )
               ) : view === 'edit' ? (
                 <>
-                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} mobile={mobile} onClose={() => setView('loupe')} />
+                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} mobile={mobile} onClose={() => setView('loupe')} sessionShots={selected ? lib.shots.filter((s) => s.session === selected.session) : []} />
                   {!mobile && <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} />}
                 </>
               ) : view === 'grid' ? (

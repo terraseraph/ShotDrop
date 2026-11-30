@@ -83,6 +83,33 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
     }
   })
 
+  /** AI edit: grade + retouch in one go. */
+  app.post('/api/shots/:id/grade/ai-edit', { schema: { body: { type: 'object', properties: { model: { type: 'string' }, note: { type: 'string', maxLength: 600 }, look: { type: 'string', maxLength: 600 }, passes: { type: 'integer', minimum: 1, maximum: 3 } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return await core.grade.aiEdit(id(req), (req.body ?? {}) as { model?: string; note?: string; look?: string; passes?: number })
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+
+  // ---- bulk: apply an edit to many photos, export many ----
+  const ids = { type: 'array', items: { type: 'integer' }, maxItems: 2000 }
+  app.post('/api/grade/apply', { schema: { body: { type: 'object', required: ['from', 'ids'], properties: { from: { type: 'integer' }, ids, mode: { enum: ['match', 'look'] } } } } }, async (req, reply) => {
+    const b = req.body as { from: number; ids: number[]; mode?: 'match' | 'look' }
+    if (!core.lib.get(b.from)) return reply.code(404).send({ error: 'Not found' })
+    return core.grade.applyTo(b.from, b.ids, b.mode ?? 'match')
+  })
+  app.post('/api/grade/export-batch', { schema: { body: { type: 'object', required: ['ids'], properties: { ids, format: { enum: ['jpeg', 'tiff'] }, quality: { type: 'integer', minimum: 1, maximum: 100 } } } } }, async (req) => {
+    const b = req.body as { ids: number[]; format?: 'jpeg' | 'tiff'; quality?: number }
+    return core.grade.exportMany(b.ids, { format: b.format ?? 'jpeg', quality: b.quality ?? 90 })
+  })
+  app.get('/api/grade/jobs/:jid', async (req, reply) => core.grade.job(Number((req.params as { jid: string }).jid)) ?? reply.code(404).send({ error: 'No such job' }))
+  app.post('/api/grade/jobs/:jid/cancel', async (req) => {
+    core.grade.cancelJob(Number((req.params as { jid: string }).jid))
+    return { ok: true }
+  })
+
   // ---- the user's own looks ----
   app.get('/api/grade/presets', async () => core.grade.presets())
   app.post('/api/grade/presets', { schema: { body: { type: 'object', required: ['name', 'recipe'], properties: { name: { type: 'string', maxLength: 60 }, recipe: { type: 'object' } } } } }, async (req) => {

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { dirname, extname, join, relative, sep } from 'node:path'
 import {
-  BASE_JPEG, BASE_RAW, SIGMA_LARGE, SIGMA_SMALL, DB_EV, analyse, applyPixel, autoRecipe, finishPixel, localMods, lookOf, planSpot, prepare, sanitize, snapSpot, spotPixel, srgbToLinear, strokeSvgs,
+  BASE_JPEG, BASE_RAW, SIGMA_LARGE, SIGMA_SMALL, DB_EV, analyse, applyPixel, autoRecipe, finishPixel, localMods, lookOf, matchRecipe, planSpot, withLook, prepare, sanitize, snapSpot, spotPixel, srgbToLinear, strokeSvgs,
   type Base, type GradeStats, type Mods, type Recipe, type RecipeMeta, type Sampler, type Spot
 } from '@shared/grade'
 import type { Library } from './library'
@@ -22,6 +22,8 @@ const MAGIC = 'SDW1'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
 export interface Preset { id: number; name: string; recipe: Recipe }
+/** A bulk job (apply a look to many photos, or export many), run one photo at a time in the background. */
+export interface GradeJob { id: number; kind: 'apply' | 'export'; total: number; done: number; failed: number; errors: string[]; status: 'running' | 'done' | 'cancelled'; paths: string[] }
 export interface GradeExport { format: 'jpeg' | 'tiff'; quality: number }
 
 /** Edit-mode exports live in <session>/Edited/<name>_edit.jpg|tif inside the library: tracked as kind 'edit' files of
@@ -40,6 +42,8 @@ export class GradeService {
   private inflight = new Map<string, Promise<string>>()
 
   hooks: GradeHooks = { editSaved: () => undefined }
+  private jobs = new Map<number, GradeJob>()
+  private nextJob = 1
 
   constructor(private db: DB, private lib: Library, dataDir: string, cacheDir: string, private libraryDir: () => string) {
     this.dir = join(cacheDir, 'grade')
@@ -237,6 +241,70 @@ export class GradeService {
       if (review && r.done) break
     }
     return { ...this.set(shotId, rc, { by: 'ai', model }), passes: done }
+  }
+
+  /** AI edit: a whole-photo grade, then retouching (with review passes). One button for both. */
+  async aiEdit(shotId: number, o: { model?: string; look?: string; note?: string; passes?: number }): Promise<GradeState & { passes: number }> {
+    const g = await this.aiGrade(shotId, { model: o.model, look: o.look })
+    const r = await this.aiRetouch(shotId, { model: o.model, note: o.note, look: o.look, passes: o.passes })
+    const reason = [g.recipe.reason, r.recipe.reason !== g.recipe.reason ? r.recipe.reason : undefined].filter(Boolean).join(' ')
+    return { ...this.set(shotId, { ...r.recipe, reason }, { by: 'ai', model: r.meta?.model }), passes: r.passes }
+  }
+
+  // ---- bulk ----
+  job(id: number): GradeJob | undefined {
+    return this.jobs.get(id)
+  }
+  cancelJob(id: number): void {
+    const j = this.jobs.get(id)
+    if (j && j.status === 'running') j.status = 'cancelled'
+  }
+  private startJob(kind: GradeJob['kind'], ids: number[], fn: (id: number, job: GradeJob) => Promise<void>): GradeJob {
+    const job: GradeJob = { id: this.nextJob++, kind, total: ids.length, done: 0, failed: 0, errors: [], status: 'running', paths: [] }
+    this.jobs.set(job.id, job)
+    void (async () => {
+      for (const id of ids) {
+        if (job.status !== 'running') break
+        try {
+          await fn(id, job)
+        } catch (e) {
+          job.failed++
+          if (job.errors.length < 5) job.errors.push(`${this.lib.get(id)?.name ?? id}: ${(e as Error).message}`)
+        }
+        job.done++
+      }
+      if (job.status === 'running') job.status = 'done'
+      setTimeout(() => this.jobs.delete(job.id), 10 * 60_000).unref?.()
+    })()
+    return job
+  }
+
+  /**
+   * Applies one photo's edit to others. 'match' (default): its look plus exposure and white balance solved per photo so
+   * each lands on the same brightness and colour (copying "+1 EV" onto a brighter frame would overcook it). 'look': only
+   * the look, on top of each photo's own corrections. Retouching never travels: it belongs to its photo.
+   */
+  applyTo(fromId: number, ids: number[], mode: 'match' | 'look'): GradeJob {
+    const hero = this.get(fromId).recipe
+    let heroStats: GradeStats | null = null
+    return this.startJob('apply', ids.filter((i) => i !== fromId && this.lib.get(i)), async (id) => {
+      const target = this.get(id).recipe
+      const keep = { local: target.local, spots: target.spots, strokes: target.strokes }
+      if (mode === 'look') {
+        this.set(id, withLook(target, hero, target), { by: 'user' })
+        return
+      }
+      heroStats ??= await this.analyse(fromId)
+      const m = matchRecipe({ ...lookOf(hero), exposure: hero.exposure, temp: hero.temp, tint: hero.tint }, heroStats, await this.analyse(id))
+      this.set(id, { ...m, ...keep, reason: undefined }, { by: 'match' })
+    })
+  }
+
+  /** Exports many photos into their sessions' Edited folders (each tracked and synced like a single export). */
+  exportMany(ids: number[], o: GradeExport): GradeJob {
+    return this.startJob('export', ids.filter((i) => this.lib.get(i)), async (id, job) => {
+      job.paths.push(await this.saveEdit(id, o))
+    })
   }
 
   // ---- presets (the user's own looks) ----
