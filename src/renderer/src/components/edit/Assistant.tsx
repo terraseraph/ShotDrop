@@ -36,6 +36,8 @@ const PASSES_KEY = 'shotdrop.edit.passes'
  */
 export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p, ref) {
   const [text, setText] = useState('')
+  /** Suggestion chips picked so far: they stack and go out together with whatever is typed. */
+  const [picked, setPicked] = useState<string[]>([])
   const [pop, setPop] = useState<'none' | 'suggest' | 'history' | 'settings'>('none')
   const [hideLast, setHideLast] = useState<number | null>(null)
   const [provider, setProvider] = useState<'anthropic' | 'nous'>('anthropic')
@@ -74,10 +76,11 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
   }, [none])
 
   const send = (t: string, full = false): void => {
-    const v = t.trim()
+    const v = [...picked, t.trim()].filter(Boolean).join(', ')
     if (!v && !full) return
     p.onAsk(v || 'Auto edit', full, passes)
     setText('')
+    setPicked([])
     setPop('none')
     setHideLast(null)
     input.current?.blur()
@@ -108,14 +111,31 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
             {pop === 'suggest' && (
               <>
                 <div className="ab-chips">
-                  <button className="ab-chip primary" disabled={!p.ready || p.busy || none} onClick={() => send('', true)} title="A full grade and retouch, with review passes">
+                  <button className="ab-chip primary" disabled={!p.ready || p.busy || none} onClick={() => send(text, true)} title="A full grade and retouch, with review passes, following anything picked or typed">
                     <Sparkle /> Auto edit
                   </button>
                   <button className="ab-chip" disabled={!p.ready || p.busy} onClick={() => { setPop('none'); p.onAuto() }} title="Colour cast and exposure, without AI">Quick fix</button>
-                  {CHIPS.map((c) => (
-                    <button key={c} className="ab-chip" disabled={!p.ready || p.busy || none} onClick={() => send(c)}>{c}</button>
-                  ))}
+                  {CHIPS.map((c) => {
+                    const on = picked.includes(c)
+                    return (
+                      <button
+                        key={c}
+                        className={`ab-chip ${on ? 'on' : ''}`}
+                        aria-pressed={on}
+                        disabled={!p.ready || p.busy || none}
+                        onClick={() => setPicked((l) => (on ? l.filter((x) => x !== c) : [...l, c]))}
+                      >
+                        {on && <Icon name="check" size={11} />}
+                        {c}
+                      </button>
+                    )
+                  })}
                 </div>
+                <p className="ab-hint ab-stack-hint">
+                  {picked.length
+                    ? <>{picked.length} picked. Add more or type your own, then press <span className="key">Enter</span> to send them together. Auto edit follows them too.</>
+                    : 'Pick as many as you like; they go together in one request.'}
+                </p>
                 {shown > 0 && <button className="ab-link" onClick={() => setPop('history')}>Show the conversation ({shown})</button>}
               </>
             )}
@@ -222,6 +242,13 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
         }}
       >
         <span className="ab-spark"><Sparkle /></span>
+        <div className="ab-field">
+          {picked.map((c) => (
+            <span key={c} className="ab-tag">
+              {c}
+              <button type="button" onClick={() => setPicked((l) => l.filter((x) => x !== c))} aria-label={`Remove ${c}`}><Icon name="close" size={9} /></button>
+            </span>
+          ))}
         <input
           ref={input}
           value={text}
@@ -233,14 +260,16 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
               input.current?.blur()
               e.stopPropagation()
             }
+            if (e.key === 'Backspace' && !text && picked.length) setPicked((l) => l.slice(0, -1))
           }}
-          placeholder={none ? 'Add an AI key to ask AI' : p.mobile ? 'Ask AI to change something' : 'Ask AI: “darker background, warmer skin”…  (A)'}
+          placeholder={none ? 'Add an AI key to ask AI' : picked.length ? 'Add more…' : p.mobile ? 'Ask AI to change something' : 'Ask AI: “darker background, warmer skin”…  (A)'}
           maxLength={600}
           disabled={none}
           aria-label="Ask AI"
         />
+        </div>
         {!p.mobile && (
-          <button type="button" className="ab-btn great" disabled={!p.ready || p.busy || none} onClick={() => send('', true)} title="A full grade and retouch">
+          <button type="button" className="ab-btn great" disabled={!p.ready || p.busy || none} onClick={() => send(text, true)} title="A full grade and retouch, following anything picked or typed">
             Auto edit
           </button>
         )}
@@ -251,7 +280,7 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
         <button type="button" className={`ab-btn ${pop === 'settings' ? 'on' : ''}`} onClick={() => setPop((x) => (x === 'settings' ? 'none' : 'settings'))} title="AI settings" aria-label="AI settings">
           <Icon name="settings" size={14} />
         </button>
-        <button className="ab-send" type="submit" disabled={!p.ready || p.busy || none || !text.trim()} aria-label="Send">
+        <button className="ab-send" type="submit" disabled={!p.ready || p.busy || none || (!text.trim() && !picked.length)} aria-label="Send">
           <Icon name="next" size={14} />
         </button>
       </form>

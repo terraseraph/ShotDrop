@@ -462,7 +462,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     // Save what's on screen first so the AI starts from it.
     clearTimeout(saveTimer.current)
     await api.saveGrade(id, beforeRc).catch(() => undefined)
-    setTurns((t) => [...t, { id: turnId, ask: full ? 'Auto edit' : text, before: beforeRc }])
+    setTurns((t) => [...t, { id: turnId, ask: full ? (text && text !== 'Auto edit' ? `Auto edit: ${text}` : 'Auto edit') : text, before: beforeRc }])
     setBusy('ai')
     try {
       const history = turns.filter((t) => !t.undone && t.reply).map((t) => t.ask)
