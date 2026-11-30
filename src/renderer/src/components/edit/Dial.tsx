@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Eye, type EyeState } from './Eye'
 
 export interface DialParam {
   key: string
@@ -13,6 +14,8 @@ export interface DialParam {
   /** Background of the ruler (temp/tint/hue get colour tracks). */
   track?: string
   onChange: (v: number) => void
+  /** Show what this affects (sliders that work on part of the photo). */
+  eye?: EyeState
 }
 
 const fmtDefault = (v: number): string => (v > 0 ? `+${Math.round(v)}` : `${Math.round(v)}`)
@@ -123,7 +126,7 @@ export function Ruler({ p }: { p: DialParam }) {
   return (
     <div className="dl-ruler-wrap">
       <div className="dl-readout">
-        <span>{p.label}</span>
+        <span>{p.label}{p.eye && <Eye eye={p.eye} className="sl-eye" />}</span>
         <b className={p.value !== (p.reset ?? 0) ? 'changed' : ''}>{(p.fmt ?? fmtDefault)(p.value)}</b>
       </div>
       <div

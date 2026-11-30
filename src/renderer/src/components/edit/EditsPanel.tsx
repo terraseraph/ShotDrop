@@ -29,7 +29,7 @@ interface Props {
 }
 
 /** Which pixels a Light slider mostly works on (shader show modes). */
-const TONE_SHOW: Record<string, number> = { shadows: 2, highlights: 4, whites: 5, blacks: 6 }
+const TONE_SHOW: Record<string, number> = { shadows: 2, highlights: 4, whites: 5, blacks: 6, sharpen: 8, clarity: 9, glow: 10 }
 
 /** Every edit on the photo in one list: each one adjustable in place, removable with ×; local tools can be hidden. */
 export function EditsPanel(p: Props) {
@@ -115,7 +115,7 @@ export function EditsPanel(p: Props) {
       if (!vig) continue
       const [mid, fea] = ['midpoint', 'feather'].map((k) => p.params.detail.find((d) => d.key === k)!)
       detail.push(
-        <Row key="vignette" title="Vignette" onRemove={drop((n) => delete n.vignette)}>
+        <Row key="vignette" title="Vignette" eye={eye(7, 0, 'vignette')} onRemove={drop((n) => delete n.vignette)}>
           <Slider label="Amount" value={x.value} min={x.min} max={x.max} onChange={x.onChange} />
           <Slider label="Midpoint" value={mid.value} min={0} max={100} reset={50} onChange={mid.onChange} />
           <Slider label="Feather" value={fea.value} min={0} max={100} reset={50} onChange={fea.onChange} />

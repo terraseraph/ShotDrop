@@ -6,6 +6,7 @@ import { api, desktop, type AiState, type Preset } from '../api'
 import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from '../grade/gl'
 import { Icon } from './Icon'
 import { Slider } from './edit/Slider'
+import { Eye, type EyeState } from './edit/Eye'
 import { ChipDial, type DialParam } from './edit/Dial'
 import { Assistant, type AssistantHandle, type Chip, type Turn } from './edit/Assistant'
 import { LooksPanel, type AiLook, type WB } from './edit/LooksPanel'
@@ -137,7 +138,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
 
   const setTool = (t: Tool | null): void => {
     setToolState(t)
-    if (t !== 'edits') setShow(null)
+    setShow(null)
     store.set(TOOL_KEY, t ?? '')
     if (t !== 'local') setAdding(null)
   }
@@ -365,6 +366,12 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     update((r) => ({ ...r, grade: { ...r.grade, [w]: { hue: 30, sat: 0, ...r.grade?.[w], ...p } } }))
   const setVignette = (p: Partial<{ amount: number; midpoint: number; feather: number }>): void =>
     update((r) => ({ ...r, vignette: { amount: r.vignette?.amount ?? 0, midpoint: r.vignette?.midpoint ?? 50, feather: r.vignette?.feather ?? 50, ...p } }))
+  /** Eye toggles: show what an edit affects (shader show modes; labels are shared with the Edits panel). */
+  const eyeFor = (mode: number, hueC: number, label: string): EyeState => ({
+    on: show?.label === label,
+    toggle: () => setShow((s) => (s?.label === label ? null : { mode, hue: hueC, label }))
+  })
+  const SHOW_MODE: Partial<Record<keyof Recipe, number>> = { shadows: 2, highlights: 4, whites: 5, blacks: 6, sharpen: 8, clarity: 9, glow: 10 }
   const num = (k: keyof Recipe, label: string, min = -100, max = 100, extra: Partial<DialParam> = {}): DialParam => ({
     key: k,
     label,
@@ -372,6 +379,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     min,
     max,
     onChange: (v) => setNum(k, v),
+    // Detail tools only have something to show once they're on.
+    eye: SHOW_MODE[k] && (SHOW_MODE[k]! < 8 || (recipe[k] as number | undefined)) ? eyeFor(SHOW_MODE[k]!, 0, label.toLowerCase()) : undefined,
     ...extra
   })
   const params: Record<'light' | 'colour' | 'detail', DialParam[]> = {
@@ -388,7 +397,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       num('sharpen', 'Sharpen', 0, 100),
       num('clarity', 'Clarity'),
       num('glow', 'Glow', 0, 100),
-      { key: 'vignette', label: 'Vignette', value: recipe.vignette?.amount ?? 0, min: -100, max: 100, onChange: (v) => setVignette({ amount: v }) },
+      { key: 'vignette', label: 'Vignette', value: recipe.vignette?.amount ?? 0, min: -100, max: 100, onChange: (v) => setVignette({ amount: v }), eye: eyeFor(7, 0, 'vignette') },
       { key: 'midpoint', label: 'Midpoint', value: recipe.vignette?.midpoint ?? 50, min: 0, max: 100, reset: 50, onChange: (v) => setVignette({ midpoint: v }) },
       { key: 'feather', label: 'Feather', value: recipe.vignette?.feather ?? 50, min: 0, max: 100, reset: 50, onChange: (v) => setVignette({ feather: v }) }
     ]
@@ -704,18 +713,18 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           ) : (
             <div className="ed-sliders">
               {list.map((x) => (
-                <Slider key={x.key} label={x.label} value={x.value} min={x.min} max={x.max} step={x.step} reset={x.reset} fmt={x.fmt} track={x.track} onChange={x.onChange} />
+                <Slider key={x.key} label={x.label} value={x.value} min={x.min} max={x.max} step={x.step} reset={x.reset} fmt={x.fmt} track={x.track} onChange={x.onChange} eye={x.eye} />
               ))}
             </div>
           )}
           {t === 'colour' && (
             <>
               <Group title="Colour mixer" count={Object.keys(recipe.hsl ?? {}).length}>
-                <Mixer recipe={recipe} onChange={setHsl} />
+                <Mixer recipe={recipe} onChange={setHsl} eye={(b) => eyeFor(1, HSL_CENTERS[b], `${BAND_LABEL[b].toLowerCase()} (mixer)`)} />
               </Group>
               <Group title="Colour grade" count={Object.keys(recipe.grade ?? {}).length}>
                 {(['shadows', 'midtones', 'highlights'] as const).map((w) => (
-                  <WheelRow key={w} label={w[0].toUpperCase() + w.slice(1)} wheel={recipe.grade?.[w]} onChange={(p) => setWheel(w, p)} />
+                  <WheelRow key={w} label={w[0].toUpperCase() + w.slice(1)} wheel={recipe.grade?.[w]} onChange={(p) => setWheel(w, p)} eye={eyeFor(w === 'shadows' ? 2 : w === 'midtones' ? 3 : 4, 0, `${w} (grade)`)} />
                 ))}
                 <Slider label="Balance" value={recipe.grade?.balance ?? 0} onChange={(v) => update((r) => ({ ...r, grade: { ...r.grade, balance: v } }))} />
               </Group>
@@ -1022,7 +1031,7 @@ function Group({ title, count = 0, children }: { title: string; count?: number; 
 const BAND_LABEL: Record<HslBand, string> = { red: 'Red', orange: 'Orange', yellow: 'Yellow', green: 'Green', aqua: 'Aqua', blue: 'Blue', purple: 'Purple', magenta: 'Magenta' }
 const hue = (h: number, s = 70, l = 50): string => `hsl(${((h % 360) + 360) % 360} ${s}% ${l}%)`
 
-function Mixer({ recipe, onChange }: { recipe: Recipe; onChange: (b: HslBand, ch: 'h' | 's' | 'l', v: number) => void }) {
+function Mixer({ recipe, onChange, eye }: { recipe: Recipe; onChange: (b: HslBand, ch: 'h' | 's' | 'l', v: number) => void; eye: (b: HslBand) => EyeState }) {
   const [ch, setCh] = useState<'h' | 's' | 'l'>('s')
   return (
     <>
@@ -1037,19 +1046,20 @@ function Mixer({ recipe, onChange }: { recipe: Recipe; onChange: (b: HslBand, ch
         const c = HSL_CENTERS[b]
         const track =
           ch === 'h' ? `linear-gradient(90deg, ${hue(c - 30)}, ${hue(c)}, ${hue(c + 30)})` : ch === 's' ? `linear-gradient(90deg, ${hue(c, 0)}, ${hue(c, 90)})` : `linear-gradient(90deg, ${hue(c, 60, 15)}, ${hue(c, 60, 50)}, ${hue(c, 60, 85)})`
-        return <Slider key={b} label={BAND_LABEL[b]} value={recipe.hsl?.[b]?.[ch] ?? 0} track={track} onChange={(v) => onChange(b, ch, v)} />
+        return <Slider key={b} label={BAND_LABEL[b]} value={recipe.hsl?.[b]?.[ch] ?? 0} track={track} onChange={(v) => onChange(b, ch, v)} eye={eye(b)} />
       })}
     </>
   )
 }
 
-function WheelRow({ label, wheel, onChange }: { label: string; wheel: Wheel | undefined; onChange: (p: Partial<Wheel>) => void }) {
+function WheelRow({ label, wheel, onChange, eye }: { label: string; wheel: Wheel | undefined; onChange: (p: Partial<Wheel>) => void; eye: EyeState }) {
   const h = wheel?.hue ?? 30, s = wheel?.sat ?? 0
   return (
     <div className="ep-wheel">
       <div className="ep-wheel-h">
         <span className="ep-swatch" style={{ background: s ? hue(h, Math.max(20, s), 55) : 'var(--panel-3)' }} />
         <span>{label}</span>
+        <Eye eye={eye} className="wheel-eye" />
       </div>
       <Slider label="Hue" value={h} min={0} max={360} track="linear-gradient(90deg,hsl(0 70% 50%),hsl(60 70% 50%),hsl(120 70% 50%),hsl(180 70% 50%),hsl(240 70% 50%),hsl(300 70% 50%),hsl(360 70% 50%))" fmt={(v) => `${Math.round(v)}°`} onChange={(v) => onChange({ hue: v })} />
       <Slider label="Amount" value={s} min={0} max={100} onChange={(v) => onChange({ sat: v })} />

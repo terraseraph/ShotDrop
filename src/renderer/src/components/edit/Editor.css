@@ -233,3 +233,11 @@
 .ae-eye.on { color: var(--accent); background: var(--accent-dim); }
 .ae-row.showing { border-color: var(--accent-line); }
 .edit-showing { position: absolute; left: 12px; top: 12px; z-index: 4; display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+
+/* eye next to a slider's label / the dial readout / a grade wheel */
+.show-eye.sl-eye { width: 20px; height: 20px; margin-left: 4px; vertical-align: middle; display: inline-grid; }
+.show-eye.on { color: var(--accent); background: var(--accent-dim); }
+.ep-sl-label { display: inline-flex; align-items: center; }
+.ep-wheel-h { display: flex; align-items: center; gap: 7px; }
+.show-eye.wheel-eye { margin-left: auto; }
+.dl-readout > span { display: inline-flex; align-items: center; }

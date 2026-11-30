@@ -46,7 +46,8 @@ uniform float uSat;
 uniform vec3 uWheels[3];
 uniform float uBal;
 // "Show what this affects" (preview only): x = 0 off, 1 hue band (y = its centre), 2/3/4 shadows/midtones/highlights
-// (colour grade ranges), 5 whites, 6 blacks. The pixels it touches keep their colour, the rest goes dark grey.
+// (colour grade ranges), 5 whites, 6 blacks; 7+ are shown by the final pass (vignette, sharpen, clarity, glow).
+// The pixels it touches keep their colour, the rest goes dark grey.
 uniform vec4 uShow;
 float showW = 0.0;
 uniform vec4 uSpots[${(MAX_SPOTS * SPOT_STRIDE) / 4}];
@@ -171,7 +172,7 @@ void main() {
     gm *= exp2(${DB_EV.toFixed(2)} * (db.r - db.g));
   }
   vec3 o = clamp(grade(c, gm, satMul) + wash, 0.0, 1.0);
-  if (uShow.x > 0.0) o = mix(vec3(lum(o) * 0.22), o, clamp(showW, 0.0, 1.0));
+  if (uShow.x > 0.0 && uShow.x < 7.0) o = mix(vec3(lum(o) * 0.22), o, clamp(showW, 0.0, 1.0));
   outColor = vec4(o, 1.0);
 }`
 
@@ -216,12 +217,18 @@ uniform float uSharpen;
 uniform float uClarity;
 uniform float uGlow;
 uniform vec3 uVig;
+uniform vec4 uShow; // 7 vignette, 8 sharpen, 9 clarity, 10 glow (see FRAG_GRADE)
 ${COMMON}
 void main() {
   vec3 c = texture(uD, vUv).rgb;
   vec2 img = vec2(vUv.x, 1.0 - vUv.y); // image coordinates, y down
+  float showW = 0.0;
   if (uDetail == 1) {
     vec3 bs = texture(uBs, vUv).rgb, bl = texture(uBl, vUv).rgb;
+    float y0 = lum(c), mid0 = 1.0 - (2.0 * y0 - 1.0) * (2.0 * y0 - 1.0);
+    if (uShow.x == 8.0) showW = clamp(length(c - bs) * 14.0, 0.0, 1.0);
+    else if (uShow.x == 9.0) showW = clamp(length(c - bl) * 5.0 * mid0, 0.0, 1.0);
+    else if (uShow.x == 10.0) showW = smoothstep(0.45, 0.95, lum(bl));
     float cl = uClarity, blur = 0.0;
     for (int i = 0; i < ${MAX_LOCAL}; i++) {
       if (i >= uLocalCount) break;
@@ -238,13 +245,16 @@ void main() {
       c = 1.0 - (1.0 - c) * (1.0 - clamp(bl, 0.0, 1.0) * k);
     }
   }
-  if (uVig.x != 0.0) {
+  if (uVig.x != 0.0 || uShow.x == 7.0) {
     vec2 d = (img - 0.5) * 2.0;
     float rr = sqrt(dot(d, d) / 2.0);
     float e = smoothstep(uVig.y, min(1.4, uVig.y + max(0.05, uVig.z)), rr);
-    c = uVig.x < 0.0 ? c * (1.0 + uVig.x * e) : c + (1.0 - c) * uVig.x * e;
+    if (uShow.x == 7.0) showW = e;
+    if (uVig.x != 0.0) c = uVig.x < 0.0 ? c * (1.0 + uVig.x * e) : c + (1.0 - c) * uVig.x * e;
   }
-  outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+  c = clamp(c, 0.0, 1.0);
+  if (uShow.x >= 7.0) c = mix(vec3(lum(c) * 0.22), c, showW);
+  outColor = vec4(c, 1.0);
 }`
 
 /** Half-float bits for a 0..1+ value (no NaN/inf handling needed for image data). */
@@ -487,6 +497,7 @@ export class GradeGL {
     gl.uniform1f(this.loc(f, 'uSharpen'), p.sharpen)
     gl.uniform1f(this.loc(f, 'uClarity'), p.clarity)
     gl.uniform1f(this.loc(f, 'uGlow'), p.glow)
+    gl.uniform4f(this.loc(f, 'uShow'), this.show[0], this.show[1], 0, 0)
     gl.uniform3f(this.loc(f, 'uVig'), p.vignette[0], p.vignette[1], p.vignette[2])
     this.shared(f, p)
     this.pass(f, null, [t.d.tex, t.bs.tex, t.bl.tex], ['uD', 'uBs', 'uBl'])
