@@ -46,11 +46,16 @@ if (import.meta.env.DEV && !window.shotdrop && new URLSearchParams(location.sear
 
 export const desktop = window.shotdrop ?? null
 
+const devApi = import.meta.env.VITE_SHOTDROP_API ?? 'http://127.0.0.1:8787'
+/** Dev: this tab is the Vite server itself on this PC (not the API, which proxies the dev UI to phones). */
+const viaVite =
+  import.meta.env.DEV && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname) && location.port !== new URL(devApi).port
+
 /** A browser on another device (LAN or tunnel). It can view and cull, but configuration is desktop-only. */
-export const isRemote = !desktop && !import.meta.env.DEV
+export const isRemote = !desktop && !viaVite
 
 /** In the Electron window the API base comes from preload; in a remote browser it's the page's own origin. */
-const base = desktop?.apiBase ?? (import.meta.env.DEV ? (import.meta.env.VITE_SHOTDROP_API ?? 'http://127.0.0.1:8787') : location.origin)
+const base = desktop?.apiBase ?? (viaVite ? devApi : location.origin)
 export const apiBase = base
 
 const KEY_STORAGE = 'shotdrop.key'

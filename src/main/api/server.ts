@@ -584,7 +584,25 @@ export async function createApi(core: Core, opts: ApiOptions = {}, restart: () =
   registerRemoteOps(app, core, remoteOps)
 
   // ---- remote web UI ----
-  if (opts.rendererDir && existsSync(opts.rendererDir)) {
+  const vite = process.env.ELECTRON_RENDERER_URL
+  if (vite) {
+    // Dev run: phones and other browsers get the live dev UI (proxied from the Vite server, which only listens on
+    // this PC) instead of a stale out/renderer build, so dev behaves like the normal app. No hot reload over the proxy.
+    app.get('/*', async (req, reply) => {
+      if (req.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' })
+      try {
+        const res = await fetch(new URL(req.url, vite))
+        reply.code(res.status)
+        for (const h of ['content-type', 'cache-control', 'etag']) {
+          const v = res.headers.get(h)
+          if (v) reply.header(h, v)
+        }
+        return reply.send(Buffer.from(await res.arrayBuffer()))
+      } catch (e) {
+        return reply.code(502).send({ error: `Dev UI unavailable: ${(e as Error).message}` })
+      }
+    })
+  } else if (opts.rendererDir && existsSync(opts.rendererDir)) {
     await app.register(fastifyStatic, { root: opts.rendererDir })
   }
 

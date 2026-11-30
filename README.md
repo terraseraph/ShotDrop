@@ -313,7 +313,7 @@ npm run fetch-binaries   # pinned rclone, cloudflared, ffmpeg, LibRaw into resou
 npm run dist:portable    # release/ShotDrop-win-x64.zip + release/ShotDrop-portable.exe
 ```
 
-- **Dev data:** all settings, the database, previews and the library go into a gitignored `.dev-data/` folder, so test shots never touch your real Pictures folder.
+- **Dev data:** `npm run dev` uses the same data as the installed app (`%APPDATA%\shotdrop`: settings, library, destinations, sync), so dev behaves like the real thing. It shares the app's single-instance lock, so close the installed ShotDrop first. Phones reach the live dev UI through the API port as usual. For throwaway data, set `SHOTDROP_DEV_HOME` (below); `SHOTDROP_SYNC_PAUSED=1` holds all uploads, deletes and remote moves.
 - **A second dev copy** next to the first needs its own data folder and ports. Create `<dir>/app/settings.json` containing `{"api":{"port":8792},"ftp":{"port":2132,"pasvMin":51200,"pasvMax":51220}}`, then run:
   ```bash
   SHOTDROP_DEV_HOME=<dir> SHOTDROP_VITE_PORT=5182 VITE_SHOTDROP_API=http://127.0.0.1:8792 npm run dev

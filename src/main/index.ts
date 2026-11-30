@@ -100,10 +100,12 @@ ipcMain.on('drag-shot', (e, id: number) => {
 // The portable .exe unpacks to %TEMP%, so look beside the launched file, not the unpacked one.
 const exeDir = process.env.PORTABLE_EXECUTABLE_DIR ?? dirname(process.execPath)
 const portableDir = app.isPackaged && existsSync(join(exeDir, 'data')) ? join(exeDir, 'data') : null
-// Dev runs use a throwaway folder in the repo so test shots never touch the real library.
-// SHOTDROP_DEV_HOME points a second dev copy at its own data (and API/FTP ports, set in its settings.json).
-const devHome = process.env.ELECTRON_RENDERER_URL ? (process.env.SHOTDROP_DEV_HOME || join(app.getAppPath(), '.dev-data')) : null
-// Must precede the single-instance lock; in dev it also keeps each checkout's instance independent of others.
+// Dev runs (npm run dev) use the same data as the installed app: settings, library, destinations and sync, so what you
+// test is what you use. They share its single-instance lock too, so the two never open the same library at once.
+// SHOTDROP_DEV_HOME gives a dev copy its own throwaway data instead (and API/FTP ports, set in its settings.json),
+// e.g. for setup / empty-library testing or a second copy beside the first. SHOTDROP_SYNC_PAUSED=1 holds all sync.
+const devHome = process.env.ELECTRON_RENDERER_URL && process.env.SHOTDROP_DEV_HOME ? process.env.SHOTDROP_DEV_HOME : null
+// Must precede the single-instance lock.
 if (devHome) app.setPath('userData', join(devHome, 'electron'))
 else if (portableDir) app.setPath('userData', join(portableDir, 'app'))
 
@@ -121,9 +123,7 @@ process.on('unhandledRejection', (e) => console.error('[main] unhandledRejection
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null)
-  // SHOTDROP_DATA_DIR (dev runs only) points a dev build at an existing data folder, e.g. the installed app's
-  // %APPDATA%\shotdrop, to try changes on the real library. Pair it with SHOTDROP_SYNC_PAUSED=1.
-  const dataDir = devHome ? process.env.SHOTDROP_DATA_DIR || join(devHome, 'app') : app.getPath('userData')
+  const dataDir = devHome ? join(devHome, 'app') : app.getPath('userData')
   blink = new BlinkDetector(join(dataDir, 'blink'))
   core = new Core({
     dataDir,
