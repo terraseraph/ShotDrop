@@ -121,7 +121,9 @@ process.on('unhandledRejection', (e) => console.error('[main] unhandledRejection
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null)
-  const dataDir = devHome ? join(devHome, 'app') : app.getPath('userData')
+  // SHOTDROP_DATA_DIR (dev runs only) points a dev build at an existing data folder, e.g. the installed app's
+  // %APPDATA%\shotdrop, to try changes on the real library. Pair it with SHOTDROP_SYNC_PAUSED=1.
+  const dataDir = devHome ? process.env.SHOTDROP_DATA_DIR || join(devHome, 'app') : app.getPath('userData')
   blink = new BlinkDetector(join(dataDir, 'blink'))
   core = new Core({
     dataDir,

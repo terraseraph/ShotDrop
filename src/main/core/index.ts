@@ -67,6 +67,11 @@ export class Core {
     this.meta = new MetadataStore(join(opts.dataDir, 'cache'))
     this.sync = new SyncService(this.lib, this.bus, () => this.settings, () => this.emitStatus(), this.cloud, opts.trash)
     this.sync.thumbFor = (shotId) => this.previews.thumbPath(shotId)
+    // Dev safety switch: nothing is uploaded, deleted or moved on destinations (jobs just stay queued).
+    if (process.env.SHOTDROP_SYNC_PAUSED === '1') {
+      console.warn('[sync] paused by SHOTDROP_SYNC_PAUSED=1')
+      this.sync.pump = () => undefined
+    }
     this.grade.hooks.editSaved = (fileId, shotId, replaced) => {
       if (replaced) this.sync.sidecarChanged(fileId, shotId)
       else this.sync.fileAdded(fileId, shotId)
