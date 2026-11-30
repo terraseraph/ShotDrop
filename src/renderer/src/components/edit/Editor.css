@@ -188,3 +188,20 @@
 .lk-theme { display: flex; gap: 6px; margin: 0 0 10px; }
 .lk-theme input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-2); color: inherit; font: inherit; font-size: 12.5px; }
 .lk-theme input:focus { outline: none; border-color: var(--accent-line); }
+
+/* ---- All edits: every change, adjustable in place, × to remove ---- */
+.ae, .ae-empty { padding: 0 14px 14px; }
+.ae { display: grid; gap: 16px; }
+.ae-sec { display: grid; gap: 6px; }
+.ae-rows { display: grid; gap: 6px; }
+.ae-row { position: relative; padding: 8px 32px 8px 10px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); }
+.ae-row.bare { padding-top: 6px; }
+.ae-head { display: flex; align-items: center; gap: 7px; min-height: 20px; font-size: 12px; color: var(--text); font-weight: 500; }
+.ae-head + .ae-body { margin-top: 6px; }
+.ae-body { display: grid; gap: 8px; }
+.ae-x { position: absolute; top: 7px; right: 6px; }
+.ae-sw { flex: none; }
+.rt-item.is-off .rt-label { color: var(--faint); text-decoration: line-through; }
+.ed-sheet-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The compare hint sits bottom-left so it never runs into the canvas buttons (bottom-right) on narrow windows. */
+.edit-hint { left: 12px; bottom: 16px; transform: none; }

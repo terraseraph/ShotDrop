@@ -234,6 +234,8 @@ interface OverlayProps {
   setAdding: (a: Adding) => void
   brush: Brush
   sampler: { sample: Sampler; w: number; h: number } | null
+  /** Show outlines only while the pointer is over the photo. */
+  auto?: boolean
 }
 
 type Drag = { what: 'center' | 'edge' | 'spot' | 'source'; kind: 'local' | 'spot'; i: number }
@@ -297,7 +299,8 @@ export function RetouchOverlay(o: OverlayProps) {
   }
 
   const start = (d: Drag) => (e: React.PointerEvent): void => {
-    if (brushing) return
+    // While placing a tool, clicks on existing ones fall through to the photo: a spot can go inside a radial.
+    if (brushing || o.adding) return
     e.stopPropagation()
     drag.current = d
     o.setSel({ kind: d.kind, i: d.i })
@@ -357,7 +360,7 @@ export function RetouchOverlay(o: OverlayProps) {
   return (
     <svg
       ref={box}
-      className={`rt-overlay ${o.adding ? 'adding' : ''} ${brushing ? 'brushing' : ''}`}
+      className={`rt-overlay ${o.adding ? 'adding' : ''} ${brushing ? 'brushing' : ''} ${o.auto && !o.adding ? 'auto' : ''}`}
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
@@ -374,7 +377,7 @@ export function RetouchOverlay(o: OverlayProps) {
               points={(s.pts.length === 1 ? [s.pts[0], s.pts[0]] : s.pts).map(([x, y]) => `${X(x)},${Y(y)}`).join(' ')}
               strokeWidth={on ? Math.max(2, s.r * 2 * long) : 1.5}
               onPointerDown={(e) => {
-                if (brushing) return
+                if (brushing || o.adding) return
                 e.stopPropagation()
                 o.setSel({ kind: 'stroke', i })
               }}
@@ -394,7 +397,8 @@ export function RetouchOverlay(o: OverlayProps) {
           const R = l.r * long
           return (
             <g key={`l${i}`} className={`rt-radial ${on ? 'on' : ''} ${l.invert ? 'inv' : ''}`}>
-              <circle cx={X(l.x)} cy={Y(l.y)} r={R} className="ring" onPointerDown={start({ what: 'center', kind: 'local', i })} />
+              <circle cx={X(l.x)} cy={Y(l.y)} r={R} className="ring" />
+              <circle cx={X(l.x)} cy={Y(l.y)} r={R} className="hit" onPointerDown={start({ what: 'center', kind: 'local', i })} />
               {(l.feather ?? 50) > 0 && <circle cx={X(l.x)} cy={Y(l.y)} r={R * (1 - (l.feather ?? 50) / 100)} className="feather" />}
               <circle cx={X(l.x)} cy={Y(l.y)} r={on ? 7 : 5} className="pin" onPointerDown={start({ what: 'center', kind: 'local', i })} />
               {on && <circle cx={X(l.x) + R} cy={Y(l.y)} r={6} className="edge" onPointerDown={start({ what: 'edge', kind: 'local', i })} />}

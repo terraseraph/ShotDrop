@@ -9,7 +9,8 @@ import { Slider } from './edit/Slider'
 import { ChipDial, type DialParam } from './edit/Dial'
 import { Assistant, type AssistantHandle, type Turn } from './edit/Assistant'
 import { LooksPanel, type AiLook, type WB } from './edit/LooksPanel'
-import { TONES, type Tone } from '@shared/looks'
+import { LOOKS, TONES, type Tone } from '@shared/looks'
+import { EditsPanel } from './edit/EditsPanel'
 import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from './edit/Retouch'
 import { Bulk } from './edit/Bulk'
 import './Edit.css'
@@ -52,16 +53,18 @@ const store = {
   }
 }
 
-type Tool = 'looks' | 'light' | 'colour' | 'detail' | 'local' | 'export'
+type Tool = 'looks' | 'light' | 'colour' | 'detail' | 'local' | 'edits' | 'export'
 const TOOLS: { id: Tool; label: string; icon: string }[] = [
   { id: 'looks', label: 'Looks', icon: 'M4 6h11v11H4zM9 3h11v11' },
   { id: 'light', label: 'Light', icon: 'M12 4v2M12 18v2M4 12h2M18 12h2M6.3 6.3l1.4 1.4M16.3 16.3l1.4 1.4M6.3 17.7l1.4-1.4M16.3 7.7l1.4-1.4M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z' },
   { id: 'colour', label: 'Colour', icon: 'M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11Z' },
   { id: 'detail', label: 'Detail', icon: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4' },
   { id: 'local', label: 'Local', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z' },
+  { id: 'edits', label: 'Edits', icon: 'M4 6h2M10 6h10M4 12h2M10 12h10M4 18h2M10 18h10' },
   { id: 'export', label: 'Export', icon: 'M12 15V4M8 8l4-4 4 4M5 13v6h14v-6' }
 ]
-const TITLES: Record<Tool, string> = { looks: 'Looks', light: 'Light', colour: 'Colour', detail: 'Detail & effects', local: 'Local adjustments', export: 'Export' }
+const PIN_KEY = 'shotdrop.edit.pinOutlines'
+const TITLES: Record<Tool, string> = { looks: 'Looks', light: 'Light', colour: 'Colour', detail: 'Detail & effects', local: 'Local adjustments', edits: 'All edits', export: 'Export' }
 
 const pm = (v: number): string => `${v > 0 ? '+' : ''}${v.toFixed(2)}`
 const TEMP_TRACK = 'linear-gradient(90deg,#4a7fd4,#d8d8d8,#e3b23c)'
@@ -90,6 +93,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [beforeUrl, setBeforeUrl] = useState<string | null>(null)
   const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
   const [showHist, setShowHist] = useState(true)
+  const [pinOutlines, setPinOutlines] = useState(() => store.get(PIN_KEY, '0') === '1')
   const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | null>(null)
   const [tool, setToolState] = useState<Tool | null>(() => {
     const t = store.get(TOOL_KEY, 'light')
@@ -388,8 +392,10 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     colour: params.colour.filter((x) => x.value !== 0).length + Object.keys(recipe.hsl ?? {}).length + Object.keys(recipe.grade ?? {}).length,
     detail: (recipe.sharpen ? 1 : 0) + (recipe.clarity ? 1 : 0) + (recipe.glow ? 1 : 0) + (recipe.vignette?.amount ? 1 : 0),
     local: (recipe.local?.length ?? 0) + (recipe.spots?.length ?? 0) + (recipe.strokes?.length ?? 0),
+    edits: 0,
     export: 0
   }
+  changed.edits = changed.looks + changed.light + changed.colour + changed.detail + changed.local
   const resetTool = (t: Tool): void => {
     if (t === 'looks') {
       applyTone(TONES[0], true)
@@ -605,7 +611,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       if (mod && ((e.shiftKey && e.key.toLowerCase() === 'z') || e.key.toLowerCase() === 'y')) return (k.redo(), stop())
       if (mod && e.shiftKey && e.key.toLowerCase() === 'c') return (k.copySettings(), stop())
       if (mod && e.shiftKey && e.key.toLowerCase() === 'v') return (k.pasteSettings(), stop())
-      if (e.altKey && /^Digit[1-6]$/.test(e.code)) {
+      if (e.altKey && /^Digit[1-7]$/.test(e.code)) {
         const t = TOOLS[Number(e.code.slice(5)) - 1].id
         k.setTool(k.tool === t ? null : t)
         return stop()
@@ -716,6 +722,27 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           onDelete={(pid) => void api.deletePreset(pid).then(() => setPresets((l) => l.filter((x) => x.id !== pid)))}
         />
       )
+    if (t === 'edits') {
+      const lookName = applied && applied !== 'natural'
+        ? (LOOKS.find((l) => l.id === applied)?.name ?? presets.find((x) => `preset-${x.id}` === applied)?.name ?? aiLooks[Number(applied.replace('ai-', ''))]?.name ?? 'Look')
+        : null
+      return (
+        <EditsPanel
+          recipe={recipe}
+          update={update}
+          params={params}
+          look={lookName ? { name: lookName, onRemove: () => applyLook(applied!, lookRec), strength, onStrength: applyStrength } : null}
+          tone={tone.id !== TONES[0].id ? { name: tone.name, onRemove: () => applyTone(TONES[0], true) } : null}
+          setHsl={setHsl}
+          setWheel={setWheel}
+          sel={sel}
+          onLocal={(s) => {
+            setSel(s)
+            setTool('local')
+          }}
+        />
+      )
+    }
     if (t === 'local') return <RetouchPanel brush={brush} setBrush={setBrush} sampler={sampler} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} />
     return (
       <div className="ed-export">
@@ -774,7 +801,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
                 <button role="radio" aria-checked={view === 'sliders'} className={view === 'sliders' ? 'on' : ''} onClick={() => setView('sliders')} title="All sliders">Sliders</button>
               </div>
             )}
-            {changed[tool] > 0 && tool !== 'export' && (
+            {changed[tool] > 0 && tool !== 'export' && tool !== 'edits' && (
               <button className="ed-mini" onClick={() => resetTool(tool)} title={`Reset ${TITLES[tool].toLowerCase()}`}>
                 Reset
               </button>
@@ -853,9 +880,22 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           {before && work && <span className="badge chipx edit-before">Before</span>}
           {hist && showHist && !before && !splitOn && <EditHistogram {...hist} />}
           {tool === 'local' && work && !before && !splitOn && (
-            <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} brush={brush} sampler={sampler} />
+            <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} brush={brush} sampler={sampler} auto={!pinOutlines} />
           )}
           <div className="ed-canvas-actions" onPointerDown={(e) => e.stopPropagation()}>
+            {tool === 'local' && work && !splitOn && (
+              <button
+                className={`badge chipx ${pinOutlines ? 'lit' : ''}`}
+                onClick={() => {
+                  setPinOutlines((v) => !v)
+                  store.set(PIN_KEY, pinOutlines ? '0' : '1')
+                }}
+                aria-pressed={pinOutlines}
+                title={pinOutlines ? 'Outlines always shown. Click to show them only while the pointer is over the photo.' : 'Outlines show while the pointer is over the photo. Click to keep them shown.'}
+              >
+                Outlines {pinOutlines ? 'on' : 'on hover'}
+              </button>
+            )}
             <button className={`badge chipx ${showHist ? 'lit' : ''}`} onClick={() => setShowHist((h) => !h)} aria-pressed={showHist} title="Histogram">Histogram</button>
             {work && (
               <button className={`badge chipx ${splitOn ? 'lit' : ''}`} onClick={() => setSplitOn((s) => !s)} aria-pressed={splitOn} title="Compare original and edited (Y)">

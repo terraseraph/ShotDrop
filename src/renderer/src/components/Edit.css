@@ -3,9 +3,10 @@
 .edit-stage { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 14px 14px 10px; }
 .edit-canvas {
   position: relative; flex: 1 1 auto; min-height: 220px; border-radius: 8px; overflow: hidden; background: var(--stage);
-  display: grid; place-items: center; cursor: default; user-select: none;
+  display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; cursor: default; user-select: none;
 }
-.edit-canvas > * { grid-area: 1 / 1; }
+/* minmax(0, 1fr) + min sizes 0: the cell is the stage's size, never the photo's pixel size, so the photo always fits. */
+.edit-canvas > * { grid-area: 1 / 1; min-width: 0; min-height: 0; }
 .edit-thumb { width: 100%; height: 100%; object-fit: contain; filter: blur(14px) saturate(0.6); opacity: 0.5; transition: opacity 0.3s var(--ease-out); }
 .edit-gl { width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity 0.25s var(--ease-out); }
 .edit-canvas.ready .edit-gl { opacity: 1; }
@@ -185,7 +186,13 @@
 
 .rt-overlay { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; z-index: 2; }
 .rt-overlay.adding { cursor: crosshair; }
-.rt-radial .ring { fill: transparent; stroke: rgba(255, 255, 255, 0.55); stroke-width: 1.5; cursor: move; }
+.rt-radial .ring { fill: none; stroke: rgba(255, 255, 255, 0.55); stroke-width: 1.5; pointer-events: none; }
+.rt-radial .hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: move; }
+.rt-overlay.adding .hit, .rt-overlay.adding .pin, .rt-overlay.adding .ring, .rt-overlay.adding .edge, .rt-overlay.adding .source { cursor: crosshair; }
+/* Outlines on hover: hidden until the pointer is over the photo (or while dragging), unless pinned. */
+.rt-overlay > * { transition: opacity 0.15s var(--ease-out); }
+.rt-overlay.auto > * { opacity: 0; }
+.edit-canvas:hover .rt-overlay.auto > *, .rt-overlay.auto:active > * { opacity: 1; }
 .rt-radial .feather { fill: none; stroke: rgba(255, 255, 255, 0.3); stroke-width: 1; stroke-dasharray: 3 4; pointer-events: none; }
 .rt-radial .pin { fill: rgba(0, 0, 0, 0.5); stroke: #fff; stroke-width: 2; cursor: move; }
 .rt-radial.on .ring { stroke: var(--accent); stroke-width: 2; }
