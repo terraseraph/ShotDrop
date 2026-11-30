@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ShotDrop Edit - A Guided</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/motion@11.18.2/dist/motion.js"></script>
+<style>
+:root{--bg:#111;--stage:#0d0d0d;--panel:#141414;--panel-2:#1a1a1a;--panel-3:#242424;--raised:#2a2a2a;--line:#222;--line-2:#2e2e2e;--text:#ededed;--text-2:#c9c9c9;--muted:#a3a3a3;--faint:#8a8a8a;--accent:#f2b134;--accent-ink:#1a1200;--accent-dim:#2b2515;--accent-line:#5a4a1e;--live:#3dd68c;--live-dim:#15301f;--sync:#5ba7f7;--focus:#5ba7f7;--rl:12px;--ease:cubic-bezier(.2,.8,.2,1);--font:Inter,'Segoe UI',system-ui,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:#080808;color:var(--text);font:13px/1.4 var(--font);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+button:focus-visible,input:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.sw-bar{position:sticky;top:0;z-index:50;display:flex;gap:10px;align-items:center;justify-content:center;padding:8px;background:#0b0b0b;border-bottom:1px solid var(--line)}
+.sw-bar .lbl{color:var(--faint);font-size:11px}
+.seg{display:inline-flex;gap:2px;background:var(--panel-2);padding:2px;border-radius:9px}
+.seg>button{height:28px;padding:0 12px;border-radius:7px;color:var(--muted)}
+.seg>button.on{background:var(--raised);color:#fff}
+.boards{display:flex;gap:32px;justify-content:center;align-items:flex-start;padding:24px;flex-wrap:wrap}
+body[data-view=desktop] .phone-wrap,body[data-view=phone] .desk-wrap{display:none}
+.tb{height:28px;padding:0 10px;border-radius:7px;display:inline-flex;align-items:center;gap:6px;color:var(--text-2);white-space:nowrap;transition:background .15s,color .15s}
+.tb:hover{background:var(--panel-3);color:#fff}
+.tb.primary{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.tb.primary:hover{background:#f7c04f;color:var(--accent-ink)}
+.chip{height:30px;padding:0 12px;border-radius:15px;display:inline-flex;align-items:center;gap:6px;background:#1c1c1c;color:var(--text-2);border:1px solid var(--raised);white-space:nowrap;transition:all .15s var(--ease)}
+.chip:hover{border-color:#444;color:#fff}
+.chip.on{background:var(--accent-dim);color:var(--accent);border-color:var(--accent-line)}
+
+.desk{width:1440px;height:900px;background:var(--bg);display:flex;flex-direction:column;border:1px solid var(--line-2);border-radius:10px;overflow:hidden;position:relative}
+.top{height:44px;flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--line)}
+.top .name{font-weight:600;color:#fff}.top .sub{color:var(--faint)}
+.top .sp,.ptop .sp{flex:1}
+.body{flex:1;min-height:0;display:flex}
+.stagecol{flex:1;min-width:0;display:flex;flex-direction:column;padding:14px 14px 10px}
+.canvas{position:relative;flex:1;min-height:0;border-radius:8px;overflow:hidden;background:var(--stage);display:grid;place-items:center;user-select:none}
+.frame{position:relative;height:100%;aspect-ratio:3/2;max-width:100%;overflow:hidden}
+.canvas.ph .frame{height:auto;width:100%}
+.layer{position:absolute;inset:0}
+.scene{background:
+ radial-gradient(circle at 72% 30%,#ffe9b0 0 5%,#ffc86a 7%,transparent 22%),
+ linear-gradient(180deg,#5d86b8 0%,#9cb7cf 38%,#f0c59a 58%,transparent 58.1%),
+ radial-gradient(ellipse 60% 30% at 20% 62%,#3f5a47 0 70%,transparent 71%),
+ radial-gradient(ellipse 70% 34% at 75% 66%,#2f4a3c 0 70%,transparent 71%),
+ linear-gradient(180deg,transparent 56%,#44613f 56%,#1f3025 100%)}
+.scene::after{content:"";position:absolute;left:41%;top:44%;width:13%;height:40%;border-radius:45% 45% 8% 8%;background:linear-gradient(180deg,#d9a083,#b9785f 30%,#3c4a63 31%)}
+.scene::before{content:"";position:absolute;left:43.3%;top:34%;width:8.4%;height:12%;border-radius:50%;background:#d9a083;z-index:1}
+.split{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.4);cursor:ew-resize;z-index:5}
+.split i{position:absolute;top:50%;left:50%;width:30px;height:30px;margin:-15px;border-radius:50%;background:#fff;color:#111;display:grid;place-items:center;font-style:normal;font-size:12px;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+.tag{position:absolute;top:10px;padding:3px 9px;border-radius:999px;background:rgba(0,0,0,.6);backdrop-filter:blur(8px);font-size:11px;color:var(--text-2);z-index:6;pointer-events:none}
+.ring{position:absolute;z-index:4;border:2px dashed var(--accent);border-radius:50%;box-shadow:0 0 0 9999px rgba(0,0,0,.28);pointer-events:none;transition:left .25s var(--ease),top .25s var(--ease),width .2s,height .2s;display:none}
+.ring.on{display:block}.ring.round{box-shadow:none;background:rgba(242,177,52,.12)}
+.hint{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);padding:7px 12px;border-radius:999px;background:rgba(0,0,0,.68);backdrop-filter:blur(8px);color:var(--text-2);font-size:12px;z-index:7;display:none;white-space:nowrap}
+.hint.on{display:block}
+.busy{position:absolute;inset:0;z-index:8;display:none;place-items:center;background:rgba(10,10,10,.35);backdrop-filter:blur(2px)}
+.busy.on{display:grid}
+.busy div{padding:10px 16px;border-radius:999px;background:rgba(0,0,0,.7);display:flex;gap:10px;align-items:center;color:#fff}
+.spin{width:13px;height:13px;border-radius:50%;border:2px solid var(--accent);border-right-color:transparent;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.strip{flex:none;height:78px;display:flex;gap:8px;padding-top:10px;overflow-x:auto;scrollbar-width:none;align-items:center}
+.ft{flex:none;width:90px;height:60px;border-radius:6px;overflow:hidden;position:relative;border:2px solid transparent;opacity:.75;transition:all .15s}
+.ft:hover{opacity:1}.ft.on{border-color:var(--accent);opacity:1}
+.ft .layer{filter:hue-rotate(var(--h,0deg))}
+.ft b{position:absolute;right:3px;bottom:3px;width:14px;height:14px;border-radius:50%;background:var(--live);color:#04170d;font-size:9px;display:none;place-items:center}
+.ft.done b{display:grid}
+.strip .more{color:var(--faint);font-size:11px;margin-left:6px;white-space:nowrap}
+
+.panel{flex:none;width:392px;border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.pscroll{flex:1;min-height:0;overflow-y:auto;padding:16px 16px 8px;scrollbar-width:thin;scrollbar-color:var(--line-2) transparent;display:flex;flex-direction:column;gap:20px}
+.step{display:flex;flex-direction:column;gap:10px}
+.sh{display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;color:#fff}
+.sh .n{width:20px;height:20px;border-radius:50%;background:var(--panel-3);color:var(--text-2);font-size:11px;display:grid;place-items:center}
+.sh small{margin-left:auto;font-weight:400;color:var(--faint);font-size:12px}
+.hero{border-radius:var(--rl);padding:14px;background:linear-gradient(160deg,#241d0e,#171717 60%);border:1px solid var(--accent-line);display:flex;flex-direction:column;gap:10px}
+.magic{height:52px;border-radius:12px;background:var(--accent);color:var(--accent-ink);font-weight:700;font-size:16px;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;transition:background .15s}
+.magic:hover{background:#f7c04f}
+.magic .pg{position:absolute;left:0;top:0;bottom:0;width:0;background:rgba(255,255,255,.28)}
+.magic .mt{display:flex;gap:10px;align-items:center;position:relative}
+.magic.running{pointer-events:none}
+.hero .ask{width:100%;height:36px;border-radius:9px;background:var(--panel-2);border:1px solid var(--line-2);color:var(--text);padding:0 11px;font:inherit}
+.hero .ask::placeholder{color:var(--faint)}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+.hero .opt{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.hero .opt .seg{margin-left:auto}
+.hero .opt .seg>button{height:24px;padding:0 9px;font-size:12px}
+.reason{margin:0;padding:9px 11px;border-radius:8px;background:var(--panel-2);border-left:2px solid var(--accent);font-size:12.5px;line-height:1.5;color:var(--text-2);display:none}
+.reason.on{display:block}
+.reason .acts{display:flex;margin-top:6px}
+.nudge{display:grid;grid-template-columns:70px 1fr 70px;align-items:center;gap:8px;min-height:34px}
+.nudge .l,.nudge .r{font-size:12.5px;color:var(--muted);transition:color .15s}
+.nudge .r{text-align:right}.nudge .l.hot,.nudge .r.hot{color:var(--accent)}
+.nudge.one{grid-template-columns:1fr 1.7fr 36px}
+.nudge.one .l{color:var(--text-2);font-size:13px}
+.nudge .v{font-size:11px;color:var(--faint);text-align:right}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:24px;background:transparent;margin:0;cursor:pointer;--p:50%;--z:50%}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(90deg,#2e2e2e 0 min(var(--z),var(--p)),var(--accent) min(var(--z),var(--p)) max(var(--z),var(--p)),#2e2e2e max(var(--z),var(--p)) 100%)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.6);transition:transform .15s var(--ease)}
+input[type=range]:active::-webkit-slider-thumb{transform:scale(1.2)}
+input[type=range]::-moz-range-track{height:4px;border-radius:2px;background:#2e2e2e}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:#fff}
+.gtabs{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+.gtabs button{height:28px;padding:0 11px;border-radius:14px;color:var(--muted);white-space:nowrap;flex:none}
+.gtabs button.on{background:var(--panel-3);color:#fff}
+.gtabs button:hover{color:#fff}
+.looks{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.look{display:flex;flex-direction:column;gap:4px;text-align:center;font-size:11.5px;color:var(--text-2)}
+.look .th{position:relative;aspect-ratio:1;border-radius:8px;overflow:hidden;border:2px solid transparent;transition:transform .2s var(--ease),border-color .15s;display:block}
+.look:hover .th{transform:translateY(-2px)}
+.look.on .th{border-color:var(--accent)}.look.on{color:var(--accent)}
+.look .th .layer{background-size:260% 200%;background-position:60% 40%}
+.look .th .layer::before,.look .th .layer::after{display:none}
+.look .th em{position:absolute;right:4px;top:4px;font-style:normal;font-size:9px;padding:1px 5px;border-radius:7px;background:var(--accent);color:var(--accent-ink);font-weight:700;display:none}
+.look.on .th em.on{display:block}
+.look .th em.ai{display:block;background:rgba(0,0,0,.65);color:var(--accent);left:4px;right:auto}
+.wbrow{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px 0}
+.wb{flex:none;display:flex;align-items:center;gap:6px;height:30px;padding:0 11px 0 6px;border-radius:15px;background:#1c1c1c;border:1px solid var(--raised);color:var(--text-2);transition:all .15s}
+.wb i{width:18px;height:18px;border-radius:50%}
+.wb.on{border-color:var(--accent-line);color:var(--accent);background:var(--accent-dim)}
+.wb:hover{border-color:#444}
+.tools{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.tool{padding:10px 6px;border-radius:10px;background:var(--panel-2);border:1px solid var(--raised);display:flex;flex-direction:column;align-items:center;gap:5px;text-align:center;font-size:12px;color:var(--text-2);transition:all .15s var(--ease)}
+.tool:hover{border-color:#444;transform:translateY(-1px)}
+.tool.on{border-color:var(--accent-line);background:var(--accent-dim);color:var(--accent)}
+.tool svg{width:22px;height:22px}
+.tool small{color:var(--faint);font-size:10.5px;line-height:1.2}
+.toolopts{padding:10px;border-radius:10px;background:var(--panel-2);display:none;flex-direction:column;gap:8px}
+.toolopts.on{display:flex}
+.toolopts p{margin:0;color:var(--muted);font-size:12px}
+.adv-h{width:100%;display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;border-radius:10px;background:var(--panel);border:1px solid var(--line);color:var(--text-2);font-weight:500;transition:all .15s}
+.adv-h:hover{border-color:var(--line-2);color:#fff}
+.adv-h .chev{margin-left:auto;transition:transform .25s var(--ease);flex:none}
+.adv-h.open .chev{transform:rotate(180deg)}
+.adv-h span{color:var(--faint);font-weight:400;font-size:12px}
+.adv-b{display:none;flex-direction:column;gap:10px;padding:4px 2px 0}
+.adv-b.open{display:flex}
+.adv-s{display:grid;grid-template-columns:84px 1fr 34px;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+.adv-s output{text-align:right;color:var(--faint);font-variant-numeric:tabular-nums}
+.adv-s output.chg{color:var(--accent)}
+.grade{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;text-align:center;font-size:11px;color:var(--muted)}
+.wheel{aspect-ratio:1;border-radius:50%;background:conic-gradient(#f55,#fd5,#5f8,#5df,#58f,#c5f,#f55);position:relative;cursor:crosshair;margin-bottom:4px}
+.wheel::before{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(#777 0,rgba(119,119,119,0) 72%)}
+.wheel i{position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px;border-radius:50%;background:#fff;box-shadow:0 0 0 1px #000}
+.bands{display:flex;gap:6px}
+.bands button{width:24px;height:24px;border-radius:50%;border:2px solid transparent}
+.bands button.on{border-color:#fff}
+.hist{height:56px;border-radius:8px;background:var(--panel-2);padding:4px;overflow:hidden}
+.hist svg{width:100%;height:100%;transition:transform .3s var(--ease)}
+.fin{flex:none;border-top:1px solid var(--line);padding:12px 16px;display:flex;flex-direction:column;gap:8px;background:var(--bg)}
+.fin .main{display:flex;gap:8px}
+.fin .main .tb{height:40px;border-radius:10px;justify-content:center}
+.fin .main .primary{flex:1;font-size:14px}
+.fin .main .sec{background:var(--panel-3)}
+.bulk{height:36px;border-radius:9px;border:1px dashed var(--line-2);color:var(--text-2);display:flex;align-items:center;justify-content:center;gap:8px;transition:all .15s;width:100%}
+.bulk:hover{border-color:var(--accent-line);color:var(--accent)}
+.note{font-size:11.5px;color:var(--faint);text-align:center;min-height:16px}
+.toast{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);opacity:0;padding:9px 14px;border-radius:10px;background:#262626;border:1px solid var(--line-2);box-shadow:0 12px 40px rgba(0,0,0,.6);color:#fff;z-index:30;pointer-events:none;display:flex;gap:8px;align-items:center;white-space:nowrap;max-width:94%}
+.pill{height:20px;padding:0 8px;border-radius:10px;display:inline-flex;align-items:center;font-size:11px;font-weight:600;background:var(--live-dim);color:var(--live)}
+.sheetback{position:absolute;inset:0;background:rgba(10,10,10,.55);z-index:20;display:none;align-items:flex-end}
+.sheetback.on{display:flex}
+.sheet{width:100%;background:#1c1c1c;border-radius:16px 16px 0 0;padding:16px;display:flex;flex-direction:column;gap:10px}
+.sheet h4{margin:0;font-size:15px}
+.sheet .opt{height:46px;border-radius:10px;background:var(--panel-3);display:flex;align-items:center;gap:10px;padding:0 14px;text-align:left}
+.sheet .opt small{margin-left:auto;color:var(--faint)}
+.desk .sheetback{align-items:center;justify-content:center}.desk .sheet{width:380px;border-radius:14px}
+
+.phone{width:390px;height:844px;background:var(--bg);border:1px solid var(--line-2);border-radius:38px;overflow:hidden;position:relative;display:flex;flex-direction:column;box-shadow:0 0 0 8px #000}
+.phone .stat{height:36px;flex:none;display:flex;justify-content:space-between;align-items:flex-end;padding:0 24px 4px;font-size:12px;font-weight:600}
+.ptop{height:44px;flex:none;display:flex;align-items:center;padding:0 10px;gap:4px}
+.ptop .tb{height:36px;padding:0 12px}
+.phone .canvas{flex:none;height:262px;margin:0 10px;border-radius:10px}
+.phone .strip{height:58px;padding:8px 10px 0;flex:none}
+.phone .ft{width:58px;height:42px}
+.pdock{flex:1;min-height:0;display:flex;flex-direction:column;border-top:1px solid var(--line);margin-top:8px;background:var(--panel)}
+.pbody{flex:1;min-height:0;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:16px;scrollbar-width:none}
+.ptabs{flex:none;display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--line);padding:4px 4px 16px;background:var(--bg)}
+.ptabs button{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 0;font-size:11px;color:var(--faint);border-radius:8px;transition:color .15s}
+.ptabs button.on{color:var(--accent)}
+.ptabs svg{width:22px;height:22px}
+.phone .nudge{grid-template-columns:62px 1fr 62px}
+.phone .nudge.one{grid-template-columns:1fr 1.6fr 34px}
+.phone .looks{grid-template-columns:repeat(3,1fr)}
+.phone .toast{bottom:96px}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+</style>
+</head>
+<body data-view="both">
+<div class="sw-bar"><span class="lbl">Edit mode &middot; A &ldquo;Guided&rdquo; &middot; clickable mockup, no real image processing</span>
+<div class="seg" id="viewseg"><button data-v="both" class="on">Both</button><button data-v="desktop">Desktop</button><button data-v="phone">Phone</button></div></div>
+<div class="boards">
+ <div class="desk-wrap"><div class="desk" id="desk"></div></div>
+ <div class="phone-wrap"><div class="phone" id="phone"></div></div>
+</div>
+
+<script>
+/* ======================= data ======================= */
+const M = window.Motion || {};
+const anim = (el, kf, o) => { try { if (M.animate && el) return M.animate(el, kf, o); } catch (e) {} };
+const SPRING = { type: 'spring', stiffness: 380, damping: 30 };
+
+// look tuple: [name, brightness, contrast, saturate, sepia, hue, grayscale]
+const LOOKS = {
+  'Colourful': [['Vivid',1,1.1,1.5,0,0,0],['Punch',1,1.3,1.3,0,0,0],['Sunset',1.05,1.05,1.4,.25,-10,0],['Tropical',1.05,1.05,1.6,0,20,0],['Pop',1.08,1.2,1.7,0,0,0],['Bloom',1.1,.95,1.3,.1,-15,0],['Autumn',1,1.1,1.3,.35,-20,0],['Fresh',1.08,1,1.25,0,10,0],['Cool day',1,1.05,1.2,0,25,0],['Neon',.95,1.25,1.9,0,40,0]],
+  'Soft & film': [['Soft matte',1.05,.85,.9,.1,0,0],['Portra',1.04,.95,1.05,.15,-6,0],['Faded',1.08,.8,.8,.15,0,0],['Dreamy',1.12,.8,1.05,.05,0,0],['Gold film',1.02,1,1.1,.3,-10,0],['Cine',.95,1.15,.85,.1,12,0],['Haze',1.1,.75,.85,0,0,0],['Pastel',1.12,.8,.95,0,-8,0],['Vintage',1,.95,.8,.4,-10,0],['Warm film',1.02,1,1.05,.25,-12,0]],
+  'Black & white': [['Mono',1,1,1,0,0,1],['Noir',.9,1.4,1,0,0,1],['High key',1.2,.85,1,0,0,1],['Silver',1.05,1.1,1,.05,0,1],['Grainy',1,1.2,1,0,0,1],['Faded B&W',1.08,.8,1,0,0,1]],
+  'My saved looks': [['Golden hour',1.05,1.05,1.2,.3,-12,0],['Kitchen warm',1.04,.9,.95,.25,-8,0]]
+};
+// colour feel: [name, swatch, [sepia, hue]]
+const WB = [['Warmer','#f2a65a',[.2,-8]],['Golden','#f2c94c',[.3,-14]],['Rosy','#ef7a9a',[.12,-24]],['Cooler','#6aa9ef',[0,14]],['Teal','#3cc3c0',[0,34]],['Neutral','#bbb',[0,0]]];
+const NUDGES = [['bright','Darker','Brighter'],['warm','Cooler','Warmer'],['punch','Flatter','Punchier'],['sharp','Softer','Crisper']];
+const ONES = [['mood','More mood','Adds contrast, shadow and a gentle vignette'],['skin','Softer skin','Smooths skin, keeps eyes and hair sharp']];
+const ADV = {
+ Light:[['exposure','Exposure',-100,100],['contrast','Contrast',-100,100],['highlights','Highlights',-100,100],['shadows','Shadows',-100,100],['whites','Whites',-100,100],['blacks','Blacks',-100,100]],
+ Colour:[['temp','Temperature',-100,100],['tint','Tint',-100,100],['vibrance','Vibrance',-100,100],['saturation','Saturation',-100,100]],
+ Detail:[['sharpen','Sharpen',0,100],['clarity','Clarity',-100,100]],
+ Effects:[['vignette','Vignette',-100,100]]
+};
+const BANDS = [['Red','#e5484d'],['Orange','#f08a3c'],['Yellow','#f5c84c'],['Green','#3dd68c'],['Aqua','#3cc3c0'],['Blue','#5ba7f7'],['Purple','#c9a0f0'],['Pink','#ff6b9a']];
+const SET = 6;
+
+const S = { nudge:{bright:0,warm:0,punch:0,sharp:0,mood:0,skin:0}, adv:{}, mixer:{band:0}, look:null, wb:null, tool:null, tool2:'heal',
+  ai:false, thorough:2, ask:'', advOpen:false, advTab:'Light', lookGroup:'For this photo', ptab:'magic', compare:true, split:50, cur:0,
+  done:new Set(), ring:{x:55,y:50,s:26}, exported:false, bulkDone:false };
+Object.values(ADV).flat().forEach(a => S.adv[a[0]] = 0);
+['hue','sat','lum'].forEach(k => S.mixer[k] = BANDS.map(() => 0));
+const history = [];
+const snap = () => JSON.stringify({ n:S.nudge, a:S.adv, l:S.look, w:S.wb, ai:S.ai });
+const pushHist = () => { history.push(snap()); if (history.length > 50) history.shift(); };
+
+/* ======================= stand-in photo filter ======================= */
+function filterCss() {
+  const n = S.nudge, a = S.adv;
+  let b = 1 + (n.bright + a.exposure * .6) / 260;
+  let c = 1 + (n.punch * .35 + a.contrast * .5 + n.mood * .5 + n.sharp * .1) / 100;
+  let s = 1 + (n.punch * .6 + a.saturation + a.vibrance * .5) / 100;
+  let sep = Math.max(0, n.warm * .3 + a.temp * .3) / 100;
+  let hue = -(n.warm * .09 + a.temp * .09) + a.tint * .12;
+  let g = 0;
+  if (S.look) { const L = S.look; b *= L[1]; c *= L[2]; s *= L[3]; sep += L[4]; hue += L[5]; g = L[6]; }
+  if (S.wb) { sep += S.wb[2][0]; hue += S.wb[2][1] * .4; }
+  b = Math.max(.3, b); c = Math.max(.3, c); s = Math.max(0, s);
+  return `brightness(${b.toFixed(3)}) contrast(${c.toFixed(3)}) saturate(${s.toFixed(3)}) sepia(${Math.min(1, sep).toFixed(3)}) hue-rotate(${hue.toFixed(1)}deg) grayscale(${g})`;
+}
+function vignetteCss() {
+  const v = (S.nudge.mood * .6 - S.adv.vignette * .6) / 100;
+  return v > 0 ? `radial-gradient(ellipse at center, transparent 45%, rgba(0,0,0,${Math.min(.7, v)}) 100%)` : 'none';
+}
+function applyPhoto() {
+  const f = filterCss(), vg = vignetteCss();
+  document.querySelectorAll('.edited').forEach(e => { e.style.filter = f; });
+  document.querySelectorAll('.vig').forEach(e => { e.style.background = vg; });
+  document.querySelectorAll('.hist svg').forEach(e => { e.style.transform = `translateX(${(S.nudge.bright + S.adv.exposure) * .12}px) scaleX(${1 + S.nudge.punch / 400})`; });
+  document.querySelectorAll('.ft.on .layer').forEach(e => e.style.filter = f);
+}
+function setSplit(p) {
+  S.split = Math.max(2, Math.min(98, p));
+  document.querySelectorAll('.frame').forEach(fr => {
+    fr.querySelector('.edited').style.clipPath = S.compare ? `inset(0 0 0 ${S.split}%)` : 'none';
+    const sp = fr.querySelector('.split'); sp.style.display = S.compare ? '' : 'none'; sp.style.left = S.split + '%';
+    fr.querySelectorAll('.tag').forEach(t => t.style.display = S.compare ? '' : 'none');
+  });
+}
+function placeRing() {
+  document.querySelectorAll('.ring').forEach(r => {
+    r.classList.toggle('on', !!S.tool); r.classList.toggle('round', S.tool !== 'radial');
+    const sz = S.tool === 'radial' ? S.ring.s * 1.6 : S.ring.s * .5;
+    r.style.width = sz + '%'; r.style.height = (sz * 1.5) + '%';
+    r.style.left = (S.ring.x - sz / 2) + '%'; r.style.top = (S.ring.y - sz * .75) + '%';
+  });
+  document.querySelectorAll('.hint').forEach(h => {
+    const t = { radial:'Drag the ring onto the area you want to change', spot:'Tap a blemish or distraction to fix it', burn:'Paint over an area to lighten or darken it' }[S.tool];
+    h.classList.toggle('on', !!t); if (t) h.textContent = t;
+  });
+}
+
+/* ======================= templates ======================= */
+const ico = {
+ magic:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/></svg>',
+ nudge:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>',
+ looks:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>',
+ fix:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4l6 6-9 9H5v-6z"/><path d="M12 6l6 6"/></svg>',
+ more:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>',
+ heal:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>',
+ radial:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="12" rx="9" ry="6" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="1.5"/></svg>',
+ burn:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 010 16z" fill="currentColor"/></svg>',
+ back:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>',
+ chev:'<svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>',
+ undo:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></svg>'
+};
+const pct = (v, min, max) => ((v - min) / (max - min) * 100).toFixed(1) + '%';
+const slider = (kind, k, min, max, val, zero) => `<input type="range" data-s="${kind}" data-k="${k}" min="${min}" max="${max}" value="${val}" style="--p:${pct(val, min, max)};--z:${zero}" aria-label="${k}">`;
+const esc = s => s.replace(/"/g, '&quot;');
+
+function frameHtml(ph) {
+  return `<div class="canvas ${ph ? 'ph' : ''}"><div class="frame">
+   <div class="layer scene"></div>
+   <div class="layer edited"><div class="layer scene"></div><div class="layer vig"></div></div>
+   <span class="tag" style="left:10px">Original</span><span class="tag" style="right:10px;color:var(--accent)">Edited</span>
+   <div class="ring"></div>
+   <div class="split" tabindex="0" role="slider" aria-label="Compare original and edited"><i>&#8596;</i></div>
+   <div class="hint"></div><div class="busy"><div><span class="spin"></span><b class="busytxt">Reading the light&hellip;</b></div></div>
+  </div></div>`;
+}
+const stripHtml = () => `<div class="strip">${Array.from({ length: SET }, (_, i) => `<button class="ft ${i === S.cur ? 'on' : ''} ${S.done.has(i) ? 'done' : ''}" data-act="frame" data-i="${i}" style="--h:${(i * 17) % 50 - 20}deg" aria-label="Photo ${i + 1}"><div class="layer scene"></div><b>&#10003;</b></button>`).join('')}<span class="more">${S.done.size} of ${SET} edited</span></div>`;
+
+function secMagic(num) {
+  return `<div class="step" data-step>${num ? '<div class="sh"><span class="n">1</span>Start here</div>' : ''}
+   <div class="hero">
+    <button class="magic" data-act="magic"><span class="pg"></span><span class="mt">${ico.magic.replace('<svg', '<svg width="20" height="20"')}<span class="mtt">${S.ai ? 'Try again' : 'Make it look great'}</span></span></button>
+    <input class="ask" data-s="ask" placeholder="Anything in mind? e.g. &ldquo;moody and a bit warmer&rdquo;" value="${esc(S.ask)}">
+    <div class="opt">How much effort?<div class="seg">${[['1', 'Quick'], ['2', 'Better'], ['3', 'Best']].map(([v, t]) => `<button data-act="thorough" data-v="${v}" class="${+v === S.thorough ? 'on' : ''}" title="${v} review pass${v > 1 ? 'es' : ''}">${t}</button>`).join('')}</div></div>
+    <p class="reason ${S.ai ? 'on' : ''}"><b style="color:var(--accent)">Here&rsquo;s what I did.</b> Warmed the sky, lifted the shadows on the face and softened skin a little. Nudge anything below.
+     <span class="acts"><button class="tb" data-act="undoai">${ico.undo} Undo it all</button></span></p>
+   </div></div>`;
+}
+function nudges() {
+  const two = NUDGES.map(([k, l, r]) => { const v = S.nudge[k]; return `<div class="nudge"><span class="l ${v < 0 ? 'hot' : ''}">${l}</span>${slider('nudge', k, -100, 100, v, '50%')}<span class="r ${v > 0 ? 'hot' : ''}">${r}</span></div>`; }).join('');
+  const one = ONES.map(([k, l, tip]) => { const v = S.nudge[k]; return `<div class="nudge one" title="${tip}"><span class="l">${l}</span>${slider('nudge', k, 0, 100, v, '0%')}<span class="v">${v}</span></div>`; }).join('');
+  return `<div class="step" data-step><div class="sh"><span class="n">2</span>Nudge it<small><button class="tb" data-act="resetnudge" style="height:22px">Reset</button></small></div>${two}${one}</div>`;
+}
+function looksHtml() {
+  const groups = ['For this photo', ...Object.keys(LOOKS)];
+  let list;
+  if (S.lookGroup === 'For this photo') list = [LOOKS['Colourful'][2], LOOKS['Soft & film'][4], LOOKS['Colourful'][6], LOOKS['My saved looks'][0]].map(l => [...l, 1]);
+  else list = LOOKS[S.lookGroup];
+  const th = list.map(l => { const on = S.look && S.look[0] === l[0]; const f = `brightness(${l[1]}) contrast(${l[2]}) saturate(${l[3]}) sepia(${l[4]}) hue-rotate(${l[5]}deg) grayscale(${l[6]})`;
+    return `<button class="look ${on ? 'on' : ''}" data-act="look" data-n="${esc(l[0])}"><span class="th"><span class="layer scene" style="filter:${f}"></span>${l[7] ? '<em class="ai">AI pick</em>' : ''}<em class="on">On</em></span>${l[0]}</button>`; }).join('');
+  const wb = WB.map(w => `<button class="wb ${S.wb && S.wb[0] === w[0] ? 'on' : ''}" data-act="wb" data-n="${w[0]}"><i style="background:${w[1]}"></i>${w[0]}</button>`).join('');
+  return `<div class="step" data-step><div class="sh"><span class="n">3</span>Pick a look<small>tap again to remove</small></div>
+   <div class="gtabs">${groups.map(g => `<button data-act="lgroup" data-n="${g}" class="${g === S.lookGroup ? 'on' : ''}">${g === 'For this photo' ? '&#10024; ' + g : g}</button>`).join('')}</div>
+   <div class="looks">${th}</div>
+   <div class="sh" style="font-size:12px;color:var(--muted);font-weight:500">Colour feel</div><div class="wbrow">${wb}</div>
+   ${S.look ? `<button class="tb" data-act="savelook" style="align-self:flex-start">&#9734; Save this as my look</button>` : ''}</div>`;
+}
+function toolsHtml() {
+  const T = [['spot', 'heal', 'Fix a blemish', 'Remove spots &amp; clutter'], ['radial', 'radial', 'Change one area', 'Light, warmth, blur&hellip;'], ['burn', 'burn', 'Lighten / darken', 'Paint it in']];
+  const opts = S.tool === 'spot' ? `<p>How should I fix it?</p><div class="row"><button class="chip ${S.tool2 === 'heal' ? 'on' : ''}" data-act="tool2" data-v="heal">Blend in</button><button class="chip ${S.tool2 === 'fill' ? 'on' : ''}" data-act="tool2" data-v="fill">Smooth fill</button></div>`
+   : S.tool === 'radial' ? `<p>What should happen inside the ring?</p><div class="row">${['Brighter', 'Darker', 'Warmer', 'Cooler', 'Colour wash', 'Blur', 'Clarity', 'Invert'].map((c, i) => `<button class="chip ${i === 0 ? 'on' : ''}" data-act="chipsel">${c}</button>`).join('')}</div><p>Ring size</p>${slider('x', 'ringsize', 10, 50, S.ring.s, '0%')}`
+   : S.tool === 'burn' ? `<div class="row"><button class="chip on" data-act="chipsel">Lighten</button><button class="chip" data-act="chipsel">Darken</button></div><p>Brush size</p>${slider('x', 'brush', 0, 100, 40, '0%')}` : '';
+  return `<div class="step" data-step><div class="sh"><span class="n">4</span>Fix a spot<small>optional</small></div>
+   <div class="tools">${T.map(t => `<button class="tool ${S.tool === t[0] ? 'on' : ''}" data-act="tool" data-t="${t[0]}">${ico[t[1]]}<b style="font-weight:500">${t[2]}</b><small>${t[3]}</small></button>`).join('')}</div>
+   <div class="toolopts ${S.tool ? 'on' : ''}">${opts}${S.tool ? `<button class="tb" data-act="tool" data-t="${S.tool}" style="align-self:flex-start">Done</button>` : ''}</div></div>`;
+}
+function advHtml() {
+  const tabs = [...Object.keys(ADV), 'Colour mixer', 'Colour grade'];
+  let body;
+  if (ADV[S.advTab]) body = ADV[S.advTab].map(([k, l, mn, mx]) => { const v = S.adv[k]; return `<label class="adv-s">${l}${slider('adv', k, mn, mx, v, mn < 0 ? '50%' : '0%')}<output class="${v ? 'chg' : ''}">${v}</output></label>`; }).join('');
+  else if (S.advTab === 'Colour mixer') {
+    const bi = S.mixer.band;
+    body = `<div class="bands">${BANDS.map((b, i) => `<button class="${i === bi ? 'on' : ''}" data-act="band" data-i="${i}" style="background:${b[1]}" aria-label="${b[0]}"></button>`).join('')}</div>` +
+      ['hue', 'sat', 'lum'].map(k => { const v = S.mixer[k][bi]; return `<label class="adv-s">${{ hue: 'Hue', sat: 'Saturation', lum: 'Luminance' }[k]}${slider('mix', k, -100, 100, v, '50%')}<output>${v}</output></label>`; }).join('');
+  } else body = `<div class="grade">${['Shadows', 'Midtones', 'Highlights'].map(n => `<div><div class="wheel"><i></i></div>${n}</div>`).join('')}</div>`;
+  return `<div class="step" data-step><button class="adv-h ${S.advOpen ? 'open' : ''}" data-act="adv" aria-expanded="${S.advOpen}">${ico.more.replace('<svg', '<svg width="16" height="16"')} Advanced<span>sliders, mixer, wheels</span>${ico.chev}</button>
+   <div class="adv-b ${S.advOpen ? 'open' : ''}"><div class="gtabs">${tabs.map(t => `<button data-act="advtab" data-n="${t}" class="${t === S.advTab ? 'on' : ''}">${t}</button>`).join('')}</div>${body}
+   <div class="sh" style="font-size:12px;color:var(--muted);font-weight:500">Histogram</div>
+   <div class="hist"><svg viewBox="0 0 200 50" preserveAspectRatio="none"><path d="M0 50 C20 20 30 10 55 22 S95 4 120 18 S160 40 200 46 V50Z" fill="#555"/><path d="M0 50 C25 32 40 30 70 36 S110 18 140 30 S180 42 200 48 V50Z" fill="rgba(242,177,52,.45)"/></svg></div>
+   <button class="tb" data-act="resetadv" style="align-self:flex-start">Reset advanced</button></div></div>`;
+}
+const noteHtml = () => S.bulkDone ? `Applied to ${SET - 1} more &middot; <a href="#" data-act="exportall" style="color:var(--accent)">Export all ${SET} edited</a>` : S.exported ? 'Saved to Edited &middot; syncing to your devices' : 'Saves full size into this session&rsquo;s Edited folder';
+const finishHtml = () => `<div class="fin"><div class="main"><button class="tb primary" data-act="export">Export${S.exported ? ' again' : ''}</button><button class="tb sec" data-act="saveas">Save as&hellip;</button></div>
+  <button class="bulk" data-act="bulk">&#10024; Use this look on the rest of the set</button><div class="note">${noteHtml()}</div></div>`;
+
+function topbar(ph) {
+  return ph ? `<div class="ptop"><button class="tb" data-act="back" aria-label="Back">${ico.back}</button><b>Edit</b><span class="sp"></span><button class="tb" data-act="undo" aria-label="Undo">${ico.undo}</button><button class="tb" data-act="cmp">${S.compare ? 'Hide' : 'Compare'}</button><button class="tb primary" data-act="export">Export</button></div>`
+  : `<header class="top"><button class="tb" data-act="back">${ico.back} Back</button><span class="name">Edit</span><span class="sub">IMG_${4200 + S.cur}.jpg &middot; Saturday hike</span><span class="sp"></span><button class="tb" data-act="undo">${ico.undo} Undo</button><button class="tb ${S.compare ? 'primary' : ''}" data-act="cmp">Compare with original</button></header>`;
+}
+const overlays = () => `<div class="toast"></div><div class="sheetback"><div class="sheet"><h4>Save as&hellip;</h4><button class="opt" data-act="sheetpick">Save a copy next to the original <small>JPG</small></button><button class="opt" data-act="sheetpick">Choose a folder&hellip; <small>JPG / PNG</small></button><button class="opt" data-act="sheetpick">Save as a new look <small>preset</small></button><button class="tb" data-act="sheetpick" style="justify-content:center;height:40px">Cancel</button></div></div>`;
+function renderDesk() {
+  document.getElementById('desk').innerHTML = topbar(false) + `<div class="body"><div class="stagecol">${frameHtml(false)}${stripHtml()}</div>
+   <aside class="panel"><div class="pscroll">${secMagic(true)}${nudges()}${looksHtml()}${toolsHtml()}${advHtml()}</div>${finishHtml()}</aside></div>${overlays()}`;
+}
+function renderPhone() {
+  const tabs = [['magic', 'Magic'], ['nudge', 'Nudge'], ['looks', 'Looks'], ['fix', 'Fix'], ['more', 'More']];
+  const content = { magic: secMagic(false), nudge: nudges(), looks: looksHtml(), fix: toolsHtml(),
+    more: advHtml() + `<div class="step"><button class="bulk" data-act="bulk">&#10024; Use this look on the rest of the set</button><button class="bulk" data-act="saveas">Save as&hellip;</button><div class="note">${noteHtml()}</div></div>` }[S.ptab];
+  document.getElementById('phone').innerHTML = `<div class="stat"><span>9:41</span><span>&#9679;&#9679;&#9679;</span></div>${topbar(true)}${frameHtml(true)}${stripHtml()}
+   <div class="pdock"><div class="pbody">${content}</div>
+   <div class="ptabs">${tabs.map(([k, l]) => `<button data-act="ptab" data-n="${k}" class="${S.ptab === k ? 'on' : ''}">${ico[k]}${l}</button>`).join('')}</div></div>${overlays()}`;
+}
+function render(which) {
+  const sc = {}; document.querySelectorAll('.pscroll,.pbody').forEach(e => sc[e.className] = e.scrollTop);
+  if (which !== 'p') renderDesk(); if (which !== 'd') renderPhone();
+  document.querySelectorAll('.pscroll,.pbody').forEach(e => e.scrollTop = sc[e.className] || 0);
+  applyPhoto(); setSplit(S.split); placeRing();
+}
+function toast(msg) {
+  document.querySelectorAll('.toast').forEach(t => { t.innerHTML = msg; anim(t, { opacity: [0, 1, 1, 0], y: [20, 0, 0, -6] }, { duration: 2.6, times: [0, .1, .85, 1] }); });
+}
+
+/* ======================= behaviour ======================= */
+function syncSliders(kind, k, v, src) {
+  document.querySelectorAll(`input[data-s="${kind}"][data-k="${k}"]`).forEach(i => {
+    if (i !== src) i.value = v;
+    i.style.setProperty('--p', pct(+i.value, +i.min, +i.max));
+    const row = i.closest('.nudge,.adv-s'); if (!row) return;
+    const o = row.querySelector('output,.v'); if (o) { o.textContent = v; o.classList.toggle('chg', +v !== 0); }
+    if (kind === 'nudge' && !row.classList.contains('one')) { row.querySelector('.l').classList.toggle('hot', v < 0); row.querySelector('.r').classList.toggle('hot', v > 0); }
+  });
+}
+document.addEventListener('input', e => {
+  const i = e.target; if (!(i instanceof HTMLInputElement)) return;
+  if (i.dataset.s === 'ask') { S.ask = i.value; return; }
+  const kind = i.dataset.s, k = i.dataset.k, v = +i.value;
+  if (kind === 'nudge') S.nudge[k] = v; else if (kind === 'adv') S.adv[k] = v;
+  else if (kind === 'mix') S.mixer[k][S.mixer.band] = v;
+  else if (k === 'ringsize') { S.ring.s = v; placeRing(); }
+  syncSliders(kind, k, v, i); applyPhoto();
+});
+document.addEventListener('pointerdown', e => { if (e.target.matches('input[type=range]')) pushHist(); });
+
+function runMagic(btn) {
+  if (btn.classList.contains('running')) return;
+  pushHist();
+  const steps = ['Reading the light…', 'Fixing colour…', 'Retouching skin…', 'Checking my work…'].slice(0, S.thorough + 1);
+  document.querySelectorAll('.busy').forEach(b => b.classList.add('on'));
+  document.querySelectorAll('.magic').forEach(b => { b.classList.add('running'); anim(b.querySelector('.pg'), { width: ['0%', '100%'] }, { duration: 0.7 * steps.length, ease: 'linear' }); });
+  let i = 0;
+  const tick = () => {
+    document.querySelectorAll('.busytxt,.mtt').forEach(t => t.textContent = steps[i]);
+    if (++i < steps.length) setTimeout(tick, 700); else setTimeout(finishMagic, 700);
+  };
+  tick();
+}
+function finishMagic() {
+  S.ai = true; S.look = LOOKS['Colourful'][2]; S.wb = null;
+  const target = { bright: 22, warm: 30, punch: 18, sharp: 20, mood: S.ask ? 55 : 30, skin: 35 };
+  const from = { ...S.nudge };
+  document.querySelectorAll('.busy').forEach(b => b.classList.remove('on'));
+  const done = () => { Object.assign(S.nudge, target); render(); document.querySelectorAll('.reason.on').forEach(r => anim(r, { opacity: [0, 1], y: [10, 0] }, SPRING)); };
+  if (M.animate) M.animate(0, 1, { duration: .9, ease: [.2, .8, .2, 1], onUpdate: t => { for (const k in target) { S.nudge[k] = Math.round(from[k] + (target[k] - from[k]) * t); syncSliders('nudge', k, S.nudge[k]); } applyPhoto(); }, onComplete: done });
+  else done();
+}
+const clearEdits = () => { Object.keys(S.nudge).forEach(k => S.nudge[k] = 0); S.look = null; S.wb = null; S.ai = false; };
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-act]'); if (!t) return;
+  const a = t.dataset.act, n = t.dataset.n;
+  switch (a) {
+    case 'magic': return runMagic(t);
+    case 'thorough': S.thorough = +t.dataset.v; return render();
+    case 'undoai': pushHist(); clearEdits(); return render();
+    case 'resetnudge': pushHist(); Object.keys(S.nudge).forEach(k => S.nudge[k] = 0); return render();
+    case 'resetadv': pushHist(); Object.keys(S.adv).forEach(k => S.adv[k] = 0); ['hue', 'sat', 'lum'].forEach(k => S.mixer[k] = BANDS.map(() => 0)); return render();
+    case 'lgroup': S.lookGroup = n; return render();
+    case 'look': { pushHist(); const L = Object.values(LOOKS).flat().find(l => l[0] === n);
+      S.look = S.look && S.look[0] === n ? null : L; render();
+      document.querySelectorAll(`.look[data-n="${n}"] .th`).forEach(th => anim(th, { scale: [.92, 1] }, SPRING)); return; }
+    case 'wb': { pushHist(); const w = WB.find(w => w[0] === n); S.wb = S.wb && S.wb[0] === n ? null : w; return render(); }
+    case 'savelook': LOOKS['My saved looks'].push([`My look ${LOOKS['My saved looks'].length + 1}`, ...S.look.slice(1)]); return toast('Saved under &ldquo;My saved looks&rdquo;');
+    case 'tool': S.tool = S.tool === t.dataset.t ? null : t.dataset.t; return render();
+    case 'tool2': S.tool2 = t.dataset.v; return render();
+    case 'chipsel': t.parentElement.querySelectorAll('.chip').forEach(c => c.classList.remove('on')); t.classList.add('on'); return;
+    case 'adv': S.advOpen = !S.advOpen; render();
+      document.querySelectorAll('.adv-b.open').forEach(b => { anim(b, { opacity: [0, 1], y: [-8, 0] }, { duration: .3 }); b.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }); return;
+    case 'advtab': S.advTab = n; return render();
+    case 'band': S.mixer.band = +t.dataset.i; return render();
+    case 'ptab': S.ptab = n; render('p'); document.querySelectorAll('.pbody > *').forEach((el, i) => anim(el, { opacity: [0, 1], y: [10, 0] }, { delay: i * .05, duration: .3 })); return;
+    case 'frame': S.cur = +t.dataset.i; clearEdits(); return render();
+    case 'cmp': S.compare = !S.compare; return render();
+    case 'undo': { const h = history.pop(); if (!h) return toast('Nothing to undo'); const o = JSON.parse(h); Object.assign(S.nudge, o.n); Object.assign(S.adv, o.a); S.look = o.l; S.wb = o.w; S.ai = o.ai; return render(); }
+    case 'export': S.exported = true; S.done.add(S.cur); render(); return toast('<span class="pill">Done</span> Saved full size to Edited &middot; syncing');
+    case 'saveas': document.querySelectorAll('.sheetback').forEach(s => { s.classList.add('on'); anim(s.firstElementChild, { y: [60, 0] }, SPRING); }); return;
+    case 'sheetpick': document.querySelectorAll('.sheetback').forEach(s => s.classList.remove('on')); return;
+    case 'bulk': toast(`Matching exposure &amp; white balance on ${SET - 1} photos&hellip;`);
+      setTimeout(() => { for (let i = 0; i < SET; i++) S.done.add(i); S.bulkDone = true; render(); toast('Look applied to the rest of the set'); }, 1100); return;
+    case 'exportall': e.preventDefault(); return toast(`<span class="pill">Done</span> ${SET} photos exported to Edited`);
+    case 'back': return toast('Back to the session grid');
+  }
+});
+
+/* compare split drag + local-tool ring placement */
+let drag = null;
+document.addEventListener('pointerdown', e => {
+  const sp = e.target.closest('.split'), fr = e.target.closest('.frame');
+  if (sp) { drag = { fr, mode: 'split' }; e.preventDefault(); }
+  else if (fr && S.tool) { drag = { fr, mode: 'ring' }; moveRing(e); if (S.tool === 'spot') document.querySelectorAll('.ring').forEach(r => anim(r, { scale: [1.3, 1] }, SPRING)); }
+});
+function moveRing(e) { const r = drag.fr.getBoundingClientRect(); S.ring.x = (e.clientX - r.left) / r.width * 100; S.ring.y = (e.clientY - r.top) / r.height * 100; placeRing(); }
+document.addEventListener('pointermove', e => { if (!drag) return;
+  if (drag.mode === 'split') { const r = drag.fr.getBoundingClientRect(); setSplit((e.clientX - r.left) / r.width * 100); } else moveRing(e); });
+document.addEventListener('pointerup', () => drag = null);
+document.addEventListener('keydown', e => { if (e.target.classList && e.target.classList.contains('split')) { if (e.key === 'ArrowLeft') setSplit(S.split - 3); if (e.key === 'ArrowRight') setSplit(S.split + 3); } });
+document.getElementById('viewseg').addEventListener('click', e => { const v = e.target.dataset.v; if (!v) return; document.body.dataset.view = v; document.querySelectorAll('#viewseg button').forEach(b => b.classList.toggle('on', b === e.target)); });
+
+render();
+document.querySelectorAll('.pscroll > .step').forEach((el, i) => anim(el, { opacity: [0, 1], y: [14, 0] }, { delay: i * .06, duration: .45 }));
+</script>
+</body>
+</html>
