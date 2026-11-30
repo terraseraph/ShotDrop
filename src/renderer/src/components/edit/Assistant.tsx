@@ -31,7 +31,7 @@ interface Props {
 export interface AssistantHandle { focus: () => void }
 
 /** A suggestion: a short label, and the fuller instruction the AI gets. */
-export interface Chip { label: string; ask: string }
+export interface Chip { label: string; ask: string; id?: number }
 
 const GROUPS: { title: string; chips: Chip[] }[] = [
   {
@@ -94,6 +94,9 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
   const [text, setText] = useState('')
   /** Suggestion chips picked so far: they stack and go out together with whatever is typed. */
   const [picked, setPicked] = useState<Chip[]>([])
+  /** The user's own suggestions (saved on the ShotDrop computer), and the new-suggestion form. */
+  const [mine, setMine] = useState<Chip[]>([])
+  const [draft, setDraft] = useState<{ label: string; ask: string } | null>(null)
   const [pop, setPop] = useState<'none' | 'suggest' | 'history' | 'settings'>('none')
   const [hideLast, setHideLast] = useState<number | null>(null)
   const [provider, setProvider] = useState<'anthropic' | 'nous'>('anthropic')
@@ -114,6 +117,26 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
   const shown = p.turns.filter((t) => t.reply || t.error).length
 
   useImperativeHandle(ref, () => ({ focus: () => input.current?.focus() }), [])
+  useEffect(() => {
+    api.chips().then(setMine).catch(() => undefined)
+  }, [])
+  const saveDraft = async (): Promise<void> => {
+    if (!draft) return
+    try {
+      const c = await api.addChip(draft.label, draft.ask)
+      setMine((l) => [...l, c])
+      setDraft(null)
+    } catch (e) {
+      p.toast((e as Error).message, 'error')
+    }
+  }
+  const dropMine = (c: Chip): void => {
+    if (c.id === undefined) return
+    void api.deleteChip(c.id).then(() => {
+      setMine((l) => l.filter((x) => x.id !== c.id))
+      setPicked((l) => l.filter((x) => x.label !== c.label))
+    })
+  }
 
   // Close the popover on a click elsewhere.
   useEffect(() => {
@@ -141,12 +164,12 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
     setHideLast(null)
     input.current?.blur()
   }
-  const chip = (c: Chip) => {
+  const chip = (c: Chip, removable = false) => {
     const on = picked.some((x) => x.label === c.label)
     return (
       <button
-        key={c.label}
-        className={`ab-chip ${on ? 'on' : ''}`}
+        key={c.id ?? c.label}
+        className={`ab-chip ${on ? 'on' : ''} ${removable ? 'mine' : ''}`}
         aria-pressed={on}
         title={c.ask}
         disabled={!p.ready || p.busy || none}
@@ -154,6 +177,20 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
       >
         {on && <Icon name="check" size={11} />}
         {c.label}
+        {removable && (
+          <span
+            className="ab-chip-x"
+            role="button"
+            aria-label={`Delete ${c.label}`}
+            title="Delete this suggestion"
+            onClick={(e) => {
+              e.stopPropagation()
+              dropMine(c)
+            }}
+          >
+            <Icon name="close" size={9} />
+          </span>
+        )}
       </button>
     )
   }
@@ -192,16 +229,41 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
                   <div className="ab-group">
                     <span className="ab-group-t">For this photo</span>
                     <div className="ab-chips">
-                      {p.suggested.map(chip)}
+                      {p.suggested.map((c) => chip(c))}
                       <button className="ab-chip ghost" disabled={!p.ready || p.busy || none || p.suggesting} onClick={p.onSuggest} title="AI looks at this photo and suggests edits for it">
                         {p.suggesting ? <span className="spin" /> : <Sparkle />} {p.suggested.length ? 'More ideas' : 'Suggest for this photo'}
                       </button>
                     </div>
                   </div>
+                  <div className="ab-group">
+                    <span className="ab-group-t">My suggestions</span>
+                    <div className="ab-chips">
+                      {mine.map((c) => chip(c, true))}
+                      {!draft && (
+                        <button className="ab-chip ghost" onClick={() => setDraft({ label: '', ask: text.trim() })} title="Save your own suggestion, e.g. a look or fix you ask for often">
+                          <Icon name="plus" size={11} /> New
+                        </button>
+                      )}
+                    </div>
+                    {draft && (
+                      <form
+                        className="ab-new"
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          void saveDraft()
+                        }}
+                      >
+                        <input autoFocus value={draft.label} onChange={(e) => setDraft({ ...draft, label: e.target.value })} placeholder="Name, e.g. My gym look" maxLength={28} aria-label="Suggestion name" />
+                        <input value={draft.ask} onChange={(e) => setDraft({ ...draft, ask: e.target.value })} placeholder="What the AI should do (optional)" maxLength={300} aria-label="Suggestion instruction" />
+                        <button className="tb primary" type="submit" disabled={!draft.label.trim() && !draft.ask.trim()}>Save</button>
+                        <button className="tb" type="button" onClick={() => setDraft(null)}>Cancel</button>
+                      </form>
+                    )}
+                  </div>
                   {GROUPS.map((g) => (
                     <div key={g.title} className="ab-group">
                       <span className="ab-group-t">{g.title}</span>
-                      <div className="ab-chips">{g.chips.map(chip)}</div>
+                      <div className="ab-chips">{g.chips.map((c) => chip(c))}</div>
                     </div>
                   ))}
                 </div>

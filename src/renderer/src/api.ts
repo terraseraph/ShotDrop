@@ -195,6 +195,9 @@ export const api = {
   presets: () => req<Preset[]>('GET', '/api/grade/presets'),
   addPreset: (name: string, recipe: Recipe) => req<Preset>('POST', '/api/grade/presets', { name, recipe }),
   deletePreset: (pid: number) => req<{ ok: boolean }>('DELETE', `/api/grade/presets/${pid}`),
+  chips: () => req<{ id: number; label: string; ask: string }[]>('GET', '/api/grade/chips'),
+  addChip: (label: string, ask: string) => req<{ id: number; label: string; ask: string }>('POST', '/api/grade/chips', { label, ask }),
+  deleteChip: (cid: number) => req<{ ok: boolean }>('DELETE', `/api/grade/chips/${cid}`),
   aiState: () => req<AiState>('GET', '/api/grade/ai'),
   setAiKey: (provider: 'anthropic' | 'nous', key: string) => req<AiState>('PUT', '/api/grade/ai', { provider, key }),
   async working(id: number, signal?: AbortSignal): Promise<ArrayBuffer> {

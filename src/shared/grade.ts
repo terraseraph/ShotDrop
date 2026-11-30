@@ -912,3 +912,29 @@ export function matchRecipe(hero: Recipe, heroS: GradeStats, tgtS: GradeStats): 
   const exposure = (hero.exposure ?? 0) + (heroS.logMeanLin - tgtS.logMeanLin) * 0.85
   return sanitize({ ...hero, exposure: +exposure.toFixed(2), temp: clampR(tt.temp), tint: clampR(tt.tint), reason: hero.reason })
 }
+
+/** A recipe in plain words, one line per change (the info panel, and the note written into exported files). */
+export function summarize(rc: Recipe): string[] {
+  const out: string[] = []
+  const sg = (v: number, d = 0): string => `${v > 0 ? '+' : ''}${v.toFixed(d)}`
+  const names: [keyof Recipe, string][] = [
+    ['temp', 'Temp'], ['tint', 'Tint'], ['contrast', 'Contrast'], ['highlights', 'Highlights'], ['shadows', 'Shadows'], ['whites', 'Whites'],
+    ['blacks', 'Blacks'], ['vibrance', 'Vibrance'], ['saturation', 'Saturation'], ['sharpen', 'Sharpen'], ['clarity', 'Clarity'], ['glow', 'Glow']
+  ]
+  if (rc.exposure) out.push(`Exposure ${sg(rc.exposure, 2)} EV`)
+  for (const [k, n] of names) {
+    const v = rc[k] as number | undefined
+    if (v) out.push(`${n} ${sg(v)}`)
+  }
+  const bands = HSL_BANDS.filter((b) => { const v = rc.hsl?.[b]; return v && (v.h || v.s || v.l) })
+  if (bands.length) out.push(`Colour mixer: ${bands.join(', ')}`)
+  const wheels = (['shadows', 'midtones', 'highlights'] as const).filter((w) => rc.grade?.[w]?.sat)
+  if (wheels.length) out.push(`Colour grade: ${wheels.join(', ')}`)
+  if (rc.curve) out.push('Tone curve')
+  if (rc.vignette?.amount) out.push(`Vignette ${sg(rc.vignette.amount)}`)
+  const n = (k: number, one: string, many: string): void => { if (k) out.push(`${k} ${k === 1 ? one : many}`) }
+  n(rc.local?.length ?? 0, 'radial adjustment', 'radial adjustments')
+  n(rc.spots?.length ?? 0, 'spot fix', 'spot fixes')
+  n(rc.strokes?.length ?? 0, 'dodge & burn stroke', 'dodge & burn strokes')
+  return out
+}

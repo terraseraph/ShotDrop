@@ -141,6 +141,21 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
     return { ok: true }
   })
 
+  // ---- the user's own AI suggestions ----
+  app.get('/api/grade/chips', async () => core.grade.chips())
+  app.post('/api/grade/chips', { schema: { body: { type: 'object', required: ['label'], properties: { label: { type: 'string', maxLength: 60 }, ask: { type: 'string', maxLength: 600 } } } } }, async (req, reply) => {
+    const b = req.body as { label: string; ask?: string }
+    try {
+      return core.grade.addChip(b.label, b.ask ?? '')
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message })
+    }
+  })
+  app.delete('/api/grade/chips/:cid', async (req) => {
+    core.grade.deleteChip(Number((req.params as { cid: string }).cid))
+    return { ok: true }
+  })
+
   const exportBody = {
     type: 'object',
     properties: { format: { enum: ['jpeg', 'tiff'] }, quality: { type: 'integer', minimum: 1, maximum: 100 } }

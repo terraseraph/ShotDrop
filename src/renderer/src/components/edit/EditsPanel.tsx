@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { HSL_BANDS, type HslBand, type Recipe, type Wheel } from '@shared/grade'
 import { Icon } from '../Icon'
 import { Slider } from './Slider'
@@ -21,11 +21,14 @@ interface Props {
   sel: Sel
   /** Select a local tool and open the Local sheet on it. */
   onLocal: (s: NonNullable<Sel>) => void
+  /** Save the current look as a preset (Looks > My looks). */
+  onSavePreset: (name: string) => void
 }
 
 /** Every edit on the photo in one list: each one adjustable in place, removable with ×; local tools can be hidden. */
 export function EditsPanel(p: Props) {
   const r = p.recipe
+  const [naming, setNaming] = useState<string | null>(null)
   const changed = (x: DialParam): boolean => x.value !== (x.reset ?? 0)
   const drop = (fn: (n: Recipe) => void) => (): void =>
     p.update((cur) => {
@@ -154,6 +157,26 @@ export function EditsPanel(p: Props) {
   if (!groups.length) return <p className="lk-empty ae-empty">No edits yet. Everything you change shows up here, to adjust or remove.</p>
   return (
     <div className="ae">
+      <div className="ae-preset">
+        {naming === null ? (
+          <button className="tb" onClick={() => setNaming('')} title="Save colour, tone and effects as a preset for any photo (not exposure, white balance or retouching). It appears in Looks > My looks.">
+            <Icon name="plus" size={13} /> Save as preset
+          </button>
+        ) : (
+          <form
+            className="lk-save"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (naming.trim()) p.onSavePreset(naming.trim())
+              setNaming(null)
+            }}
+          >
+            <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} placeholder="Name this preset" maxLength={40} aria-label="Preset name" />
+            <button className="tb primary" type="submit" disabled={!naming.trim()}>Save</button>
+            <button className="tb" type="button" onClick={() => setNaming(null)}>Cancel</button>
+          </form>
+        )}
+      </div>
       {groups.map((g) => (
         <section key={g.title} className="ae-sec">
           <div className="lk-h"><span>{g.title}</span><span className="lk-note">{g.rows.length}</span></div>

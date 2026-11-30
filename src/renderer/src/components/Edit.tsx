@@ -505,6 +505,16 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       setBusy(null)
     }
   }
+  const savePreset = (name: string): void =>
+    void api
+      .addPreset(name, recipe)
+      .then((p) => {
+        setPresets((l) => [...l, p])
+        setApplied(`preset-${p.id}`)
+        setLookRec(p.recipe)
+        toast(`Saved "${p.name}" to Looks › My looks`)
+      })
+      .catch((e) => toast((e as Error).message, 'error'))
   const runSuggest = async (): Promise<void> => {
     if (shotId === null) return
     const m = await pickModel()
@@ -727,17 +737,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           strength={strength}
           onStrength={applyStrength}
           onSuggest={(t) => void runLooks(t)}
-          onSave={(name) =>
-            void api
-              .addPreset(name, recipe)
-              .then((p) => {
-                setPresets((l) => [...l, p])
-                setApplied(`preset-${p.id}`)
-                setLookRec(p.recipe)
-                toast(`Saved "${p.name}"`)
-              })
-              .catch((e) => toast((e as Error).message, 'error'))
-          }
+          onSave={savePreset}
           onDelete={(pid) => void api.deletePreset(pid).then(() => setPresets((l) => l.filter((x) => x.id !== pid)))}
         />
       )
@@ -759,6 +759,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             setSel(s)
             setTool('local')
           }}
+          onSavePreset={savePreset}
         />
       )
     }

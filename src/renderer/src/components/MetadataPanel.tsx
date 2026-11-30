@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Shot, ShotMetadata } from '@shared/types'
+import { summarize, type Recipe, type RecipeMeta } from '@shared/grade'
 import { api } from '../api'
 import { Icon } from './Icon'
 
@@ -10,6 +11,18 @@ export function MetadataPanel({ shot }: { shot: Shot }) {
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const [copied, setCopied] = useState<string | null>(null)
+  const [edit, setEdit] = useState<{ recipe: Recipe; meta: RecipeMeta | null } | null>(null)
+
+  // The photo's edit (kept in ShotDrop, and written into exported copies).
+  useEffect(() => {
+    setEdit(null)
+    let live = true
+    api.grade(shot.id).then((g) => live && setEdit({ recipe: g.recipe, meta: g.meta ?? null })).catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [shot.id])
+  const editLines = edit ? summarize(edit.recipe) : []
 
   useEffect(() => {
     setMeta(null)
@@ -45,6 +58,23 @@ export function MetadataPanel({ shot }: { shot: Shot }) {
 
   return (
     <>
+      {editLines.length > 0 && edit && (
+        <section>
+          <h3>
+            Edit{' '}
+            <span className="muted hint">
+              · {edit.meta?.by === 'ai' ? `AI${edit.meta.model ? ` (${edit.meta.model.split('/').pop()})` : ''}` : edit.meta?.by === 'auto' ? 'Quick fix' : edit.meta?.by === 'match' ? 'Matched' : 'by hand'}
+              {edit.meta?.at ? ` · ${new Date(edit.meta.at).toLocaleString()}` : ''}
+            </span>
+          </h3>
+          <ul className="md-edit-lines">
+            {editLines.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+          {shot.edits?.length ? <p className="muted hint">Exported copies carry this edit in their metadata (User Comment).</p> : null}
+        </section>
+      )}
       {meta && meta.summary.length > 0 && (
         <section>
           <h3>

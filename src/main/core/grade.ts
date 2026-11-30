@@ -8,8 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, extname, join, relative, sep } from 'node:path'
 import {
   BASE_JPEG, BASE_RAW, SIGMA_LARGE, SIGMA_SMALL, DB_EV, analyse, applyPixel, autoRecipe, finishPixel, localMods, lookOf, matchRecipe, planSpot, withLook, prepare, sanitize, snapSpot, spotPixel, srgbToLinear, strokeSvgs,
-  type Base, type GradeStats, type Mods, type Recipe, type RecipeMeta, type Sampler, type Spot
-} from '@shared/grade'
+  type Base, type GradeStats, type Mods, type Recipe, type RecipeMeta, type Sampler, type Spot, summarize } from '@shared/grade'
 import type { Library } from './library'
 import type { DB } from './db'
 import { decodeRawLinear } from './media'
@@ -50,6 +49,7 @@ export class GradeService {
     mkdirSync(this.dir, { recursive: true })
     this.ai = new AiGrader(dataDir)
     db.exec(`CREATE TABLE IF NOT EXISTS grade_presets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, recipe TEXT NOT NULL, created_at INTEGER NOT NULL)`)
+    db.exec(`CREATE TABLE IF NOT EXISTS grade_chips (id INTEGER PRIMARY KEY, label TEXT NOT NULL, ask TEXT NOT NULL, created_at INTEGER NOT NULL)`)
     db.exec(`CREATE TABLE IF NOT EXISTS grades (
       shot_id INTEGER PRIMARY KEY REFERENCES shots(id) ON DELETE CASCADE,
       recipe TEXT NOT NULL, meta TEXT, updated_at INTEGER NOT NULL
@@ -349,6 +349,21 @@ export class GradeService {
     this.db.prepare('DELETE FROM grade_presets WHERE id = ?').run(id)
   }
 
+  // ---- the user's own AI suggestions (chips in the AI bar) ----
+  chips(): { id: number; label: string; ask: string }[] {
+    return this.db.prepare('SELECT id, label, ask FROM grade_chips ORDER BY created_at').all() as { id: number; label: string; ask: string }[]
+  }
+  addChip(label: string, ask: string): { id: number; label: string; ask: string } {
+    const l = label.trim().slice(0, 28) || ask.trim().slice(0, 28)
+    const a = ask.trim().slice(0, 300) || l
+    if (!l) throw new Error('Give the suggestion a name')
+    const id = Number(this.db.prepare('INSERT INTO grade_chips (label, ask, created_at) VALUES (?, ?, ?)').run(l, a, Date.now()).lastInsertRowid)
+    return { id, label: l, ask: a }
+  }
+  deleteChip(id: number): void {
+    this.db.prepare('DELETE FROM grade_chips WHERE id = ?').run(id)
+  }
+
   async aiGrade(shotId: number, o: { model?: string; look?: string }): Promise<GradeState> {
     const shot = this.lib.get(shotId)
     if (!shot) throw new Error('Shot not found')
@@ -447,6 +462,10 @@ export class GradeService {
       const args = ['-overwrite_original', '-TagsFromFile', meta, '-all:all', ...SIZE_TAGS.flatMap((t) => ['-x', t]), '-Orientation#=1', '-ThumbnailImage=', '-PreviewImage=', '-JpgFromRaw=', '-Software=ShotDrop']
       await exiftool.write(dest, {}, args).catch(() => undefined)
     }
+    // The edit travels with the file: a plain-words summary and the full recipe (to re-open or audit it later).
+    const rc = this.get(shotId).recipe
+    const note = `ShotDrop edit: ${summarize(rc).join('; ') || 'no changes'} | recipe ${JSON.stringify({ ...rc, reason: undefined })}`
+    await exiftool.write(dest, { UserComment: note, 'XMP-xmp:CreatorTool': 'ShotDrop' } as never, ['-overwrite_original']).catch(() => undefined)
   }
 }
 

@@ -162,6 +162,11 @@
 .ab-group { display: grid; gap: 6px; }
 .ab-group-t { font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
 .ab-chip.ghost { background: transparent; border-style: dashed; color: var(--accent); }
+.ab-chip-x { width: 16px; height: 16px; margin-right: -6px; border-radius: 50%; display: grid; place-items: center; opacity: 0.55; }
+.ab-chip-x:hover { opacity: 1; background: rgba(255, 255, 255, 0.1); }
+.ab-new { display: grid; grid-template-columns: minmax(110px, 0.6fr) 1fr auto auto; gap: 6px; }
+.ab-new input { height: 30px; min-width: 0; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-2); color: inherit; font: inherit; font-size: 12px; }
+.ab-new input:focus { outline: none; border-color: var(--accent-line); }
 .ab-chip.on { background: var(--accent-dim); border-color: var(--accent-line); color: var(--accent); }
 .ab-hint.ab-stack-hint { margin: 8px 2px 0; font-size: 11.5px; }
 .ab-field { min-width: 0; height: 100%; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
@@ -216,3 +221,8 @@
 .ed-sheet-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The compare hint sits bottom-left so it never runs into the canvas buttons (bottom-right) on narrow windows. */
 .edit-hint { left: 12px; bottom: 16px; transform: none; }
+
+.ae-preset { display: grid; }
+.ae-preset > .tb { justify-content: center; background: var(--panel-2); height: 30px; font-size: 12px; }
+/* ---- edit summary in the photo's info panel ---- */
+.md-edit-lines { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 2px; font-size: 12px; color: var(--text-2); }
