@@ -581,6 +581,13 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setLookShift({ temp: s.temp ?? 0, tint: s.tint ?? 0 })
     update((r) => withLook(r, lookWith(lookRec, v / 100, tone), wb))
   }
+  /** The applied look, changed (Colour pop): same strength and colour shift. */
+  const relook = (l: Recipe): void => {
+    setLookRec(l)
+    const s = scaleLook(l, strength / 100)
+    setLookShift({ temp: s.temp ?? 0, tint: s.tint ?? 0 })
+    update((r) => withLook(r, lookWith(l, strength / 100, tone), wb))
+  }
   /** Same for colour: clicking the chosen colour again goes back to the corrected white balance. */
   const applyTone = (t: Tone, force = false): void => {
     const next = !force && tone.id === t.id ? TONES[0] : t
@@ -1083,6 +1090,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           onApply={applyLook}
           strength={strength}
           onStrength={appliedFull ? undefined : applyStrength}
+          onRelook={appliedFull ? undefined : relook}
           onSuggest={(t) => void runLooks(t)}
           onSave={savePreset}
           onDelete={(pid) => void api.deletePreset(pid).then(() => setPresets((l) => l.filter((x) => x.id !== pid)))}

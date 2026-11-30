@@ -297,8 +297,8 @@
 .lk-jump > button:hover { color: #fff; border-color: var(--accent-line); }
 .lk-sec { scroll-margin-top: 8px; }
 
-.lk-pop { display: flex; align-items: center; gap: 8px; margin: 0 14px 10px; padding: 8px 10px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--line); font-size: 12px; color: var(--text-2); cursor: pointer; }
-.lk-pop b { color: var(--text); font-weight: 600; }
+.lk-pop { display: grid; gap: 4px; }
+.lk-pop-note { margin: 0; font-size: 11px; color: var(--faint); }
 
 /* Top bar: Export split button + menu */
 .ed-export-wrap { position: relative; }

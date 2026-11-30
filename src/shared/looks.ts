@@ -604,10 +604,10 @@ const POP: Partial<Record<HslBand, number>> = { red: 35, orange: -18, magenta: 2
  * A look with Colour pop: its own character, plus richer accent colours. Looks that are meant
  * to be colourless (black and white, bleach bypass) or are already that saturated (Technicolor) are left as they are.
  */
-export function withPop(r: Recipe, group?: string): Recipe {
-  if (group === 'mono' || (r.saturation ?? 0) <= -50 || (r.saturation ?? 0) >= 20) return r
-  const clamp = (v: number): number => Math.max(-100, Math.min(100, v))
+export function withPop(r: Recipe, group?: string, k = 1): Recipe {
+  if (k <= 0 || group === 'mono' || (r.saturation ?? 0) <= -50 || (r.saturation ?? 0) >= 20) return r
+  const clamp = (v: number): number => Math.max(-100, Math.min(100, Math.round(v)))
   const hsl: NonNullable<Recipe['hsl']> = { ...r.hsl }
-  for (const [b, add] of Object.entries(POP) as [HslBand, number][]) hsl[b] = { ...hsl[b], s: clamp((hsl[b]?.s ?? 0) + add) }
+  for (const [b, add] of Object.entries(POP) as [HslBand, number][]) hsl[b] = { ...hsl[b], s: clamp((hsl[b]?.s ?? 0) + add * k) }
   return { ...r, hsl }
 }

@@ -36,12 +36,14 @@ interface Props {
   /** Strength of the applied look, 0..100 (shown while a look is applied). */
   strength?: number
   onStrength?: (v: number) => void
+  /** The applied built-in look again, with a new Colour pop (keeps strength and colour shift). */
+  onRelook?: (look: Recipe) => void
 }
 
 interface Card { id: string; name: string; sub?: string; recipe: Recipe; presetId?: number; swatch?: string; full?: boolean }
 
 const THUMB = 240
-const POP_KEY = 'shotdrop.edit.colourPop'
+const POP_KEY = 'shotdrop.edit.colourPopAmount'
 
 /** The looks gallery: every card is the current photo rendered with that look (and the photo's own corrections). */
 export function LooksPanel(p: Props) {
@@ -50,20 +52,25 @@ export function LooksPanel(p: Props) {
   const [saveKind, setSaveKind] = useState<PresetKind>(DEFAULT_KIND)
   const [theme, setTheme] = useState('')
   // Colour pop: built-in looks keep their character but accent colours (red heels, tattoos, hair) stay vivid.
+  // Colour pop 0..100 (50 = the tuned accent boost, 100 = double): live on the applied look and on the thumbnails.
   const [pop, setPopState] = useState(() => {
     try {
-      return localStorage.getItem(POP_KEY) !== '0'
+      const v = Number(localStorage.getItem(POP_KEY))
+      return localStorage.getItem(POP_KEY) === null || !Number.isFinite(v) ? 50 : Math.min(100, Math.max(0, v))
     } catch {
-      return true
+      return 50
     }
   })
-  const setPop = (v: boolean): void => {
+  const popK = pop / 50
+  const setPop = (v: number): void => {
     setPopState(v)
     try {
-      localStorage.setItem(POP_KEY, v ? '1' : '0')
+      localStorage.setItem(POP_KEY, String(v))
     } catch {
       /* not remembered */
     }
+    const l = LOOKS.find((x) => x.id === p.applied)
+    if (l && p.onRelook) p.onRelook(withPop(l.recipe, l.group, v / 50))
   }
   const glRef = useRef<{ gl: GradeGL; canvas: HTMLCanvasElement } | null>(null)
   const small = useMemo(() => (p.work ? shrinkWorking(p.work, THUMB) : null), [p.work])
@@ -73,7 +80,7 @@ export function LooksPanel(p: Props) {
   const lookRecipe = (look: Recipe): Recipe => withLook(p.recipe, { ...look, temp: (look.temp ?? 0) + tone.temp, tint: (look.tint ?? 0) + tone.tint }, p.wb)
   const toneRecipe = (t: Tone): Recipe => sanitize({ ...p.recipe, temp: p.wb.temp + p.lookShift.temp + t.temp, tint: p.wb.tint + p.lookShift.tint + t.tint })
 
-  const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: pop ? withPop(l.recipe, l.group) : l.recipe }))
+  const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: withPop(l.recipe, l.group, popK) }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
   const sections = LOOK_GROUPS.map((g) => ({ ...g, cards: byGroup(g.id) }))
   const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id, full: x.full, sub: x.full ? (x.recipe.local || x.recipe.spots || x.recipe.strokes ? 'The whole edit, with local edits' : 'The whole edit') : undefined }))
@@ -174,10 +181,10 @@ export function LooksPanel(p: Props) {
           </motion.section>
         )}
       </AnimatePresence>
-      <label className="lk-pop" title="Built-in looks keep their style, with richer accent colours (reds, blues, greens, magentas). Skin tones are left alone.">
-        <input type="checkbox" checked={pop} onChange={(e) => setPop(e.target.checked)} />
-        <span><b>Colour pop</b> · keep accents vivid (red heels, tattoos, hair) in every look</span>
-      </label>
+      <section className="lk-sec lk-pop">
+        <Slider label="Colour pop" value={pop} min={0} max={100} reset={50} fmt={(v) => (v === 0 ? 'Off' : v === 50 ? 'Normal' : `${Math.round(v)}`)} onChange={setPop} />
+        <p className="lk-pop-note">Richer reds, blues, greens and magentas in the built-in looks (tattoos, hair, red heels). Skin stays natural. 0 shows each look as designed.</p>
+      </section>
       <nav className="lk-jump" aria-label="Look groups">
         {sections.map((g) => (
           <button key={g.id} onClick={() => jump(g.id)}>{g.title}</button>
