@@ -65,6 +65,20 @@
         "SHOTDROP_VITE_PORT": "5184",
         "VITE_SHOTDROP_API": "http://127.0.0.1:8794"
       }
+    },
+    {
+      "name": "shotdrop-edit",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
+      "port": 5186,
+      "env": {
+        "SHOTDROP_DEV_HOME": "C:/Users/terra/AppData/Local/ShotDrop-grade-spike/devhome",
+        "SHOTDROP_VITE_PORT": "5186",
+        "VITE_SHOTDROP_API": "http://127.0.0.1:8797"
+      }
     }
   ]
 }
