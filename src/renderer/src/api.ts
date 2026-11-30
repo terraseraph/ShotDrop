@@ -193,7 +193,7 @@ export const api = {
   cancelGradeJob: (jid: number) => req<{ ok: boolean }>('POST', `/api/grade/jobs/${jid}/cancel`),
   aiRetouch: (id: number, b: { model?: string; note?: string; look?: string; passes?: number }) => req<GradeState & { passes: number }>('POST', `/api/shots/${id}/grade/ai-retouch`, b),
   presets: () => req<Preset[]>('GET', '/api/grade/presets'),
-  addPreset: (name: string, recipe: Recipe, full = false) => req<Preset>('POST', '/api/grade/presets', { name, recipe, full }),
+  addPreset: (name: string, recipe: Recipe, full = false, local = false) => req<Preset>('POST', '/api/grade/presets', { name, recipe, full, local }),
   deletePreset: (pid: number) => req<{ ok: boolean }>('DELETE', `/api/grade/presets/${pid}`),
   chips: () => req<{ id: number; label: string; ask: string }[]>('GET', '/api/grade/chips'),
   addChip: (label: string, ask: string) => req<{ id: number; label: string; ask: string }>('POST', '/api/grade/chips', { label, ask }),

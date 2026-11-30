@@ -20,7 +20,7 @@ const WORK_EDGE = 2048
 const MAGIC = 'SDW1'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
-/** full: the whole edit (light, white balance, colour, effects, radials); otherwise only the look. */
+/** full: the whole edit (light, white balance, colour, effects; local edits only if chosen); otherwise only the look. */
 export interface Preset { id: number; name: string; recipe: Recipe; full?: boolean }
 /** A bulk job (apply a look to many photos, or export many), run one photo at a time in the background. */
 export interface GradeJob { id: number; kind: 'apply' | 'export'; total: number; done: number; failed: number; errors: string[]; status: 'running' | 'done' | 'cancelled'; paths: string[] }
@@ -347,10 +347,11 @@ export class GradeService {
       recipe: sanitize(JSON.parse(r.recipe))
     }))
   }
-  addPreset(name: string, recipe: unknown, full = false): Preset {
-    // Spot fixes and dodge & burn sit on one photo's marks: never part of a preset.
-    const { spots: _s, strokes: _k, reason: _r, ...whole } = sanitize(recipe)
-    const rc = full ? whole : lookOf(whole)
+  addPreset(name: string, recipe: unknown, full = false, local = false): Preset {
+    // Local edits (radials, spot fixes, dodge & burn) sit on one photo's places: only kept when asked for.
+    const { reason: _r, ...all } = sanitize(recipe)
+    const { local: _l, spots: _s, strokes: _k, ...global } = all
+    const rc = !full ? lookOf(all) : local ? all : global
     const nm = name.trim().slice(0, 40) || 'My look'
     const id = Number(this.db.prepare('INSERT INTO grade_presets (name, recipe, created_at, full) VALUES (?, ?, ?, ?)').run(nm, JSON.stringify(rc), Date.now(), full ? 1 : 0).lastInsertRowid)
     return { id, name: nm, recipe: rc, full }

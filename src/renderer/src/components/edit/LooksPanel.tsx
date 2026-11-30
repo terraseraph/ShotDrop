@@ -6,7 +6,7 @@ import type { Preset } from '../../api'
 import { GradeGL, shrinkWorking, type Working } from '../../grade/gl'
 import { Icon } from '../Icon'
 import { Slider } from './Slider'
-import { SaveKind } from './EditsPanel'
+import { DEFAULT_KIND, SaveKind, type PresetKind } from './EditsPanel'
 
 export interface AiLook { name: string; description: string; recipe: Recipe }
 export interface WB { temp: number; tint: number }
@@ -29,7 +29,7 @@ interface Props {
   onTone: (t: Tone) => void
   /** AI looks for this photo, optionally in a style ("cyberpunk", "80s film"). */
   onSuggest: (theme?: string) => void
-  onSave: (name: string, full: boolean) => void
+  onSave: (name: string, kind: PresetKind) => void
   onDelete: (id: number) => void
   /** Hovering a card previews it on the main photo (null when the pointer leaves). */
   onPreview?: (p: { name: string; recipe: Recipe } | null) => void
@@ -46,7 +46,7 @@ const THUMB = 240
 export function LooksPanel(p: Props) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
   const [naming, setNaming] = useState<string | null>(null)
-  const [saveFull, setSaveFull] = useState(true)
+  const [saveKind, setSaveKind] = useState<PresetKind>(DEFAULT_KIND)
   const [theme, setTheme] = useState('')
   const glRef = useRef<{ gl: GradeGL; canvas: HTMLCanvasElement } | null>(null)
   const small = useMemo(() => (p.work ? shrinkWorking(p.work, THUMB) : null), [p.work])
@@ -59,10 +59,10 @@ export function LooksPanel(p: Props) {
   const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
   const colour = byGroup('colour'), bold = byGroup('bold'), mood = byGroup('mood'), soft = byGroup('soft'), mono = byGroup('mono')
-  const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id, full: x.full, sub: x.full ? 'The whole edit' : undefined }))
+  const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id, full: x.full, sub: x.full ? (x.recipe.local || x.recipe.spots || x.recipe.strokes ? 'The whole edit, with local edits' : 'The whole edit') : undefined }))
   const tones: Card[] = TONES.map((t) => ({ id: `tone-${t.id}`, name: t.name, recipe: toneRecipe(t), swatch: t.swatch }))
   const looks = [...ai, ...colour, ...bold, ...mood, ...soft, ...mono, ...mine]
-  const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: c.full ? sanitize({ ...c.recipe, spots: p.recipe.spots, strokes: p.recipe.strokes }) : lookRecipe(c.recipe) }))]
+  const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: c.full ? sanitize({ ...c.recipe, local: c.recipe.local ?? p.recipe.local, spots: c.recipe.spots ?? p.recipe.spots, strokes: c.recipe.strokes ?? p.recipe.strokes }) : lookRecipe(c.recipe) }))]
   const key = JSON.stringify(renders.map((r) => [r.id, r.recipe]))
   const renderOf = new Map(renders.map((r) => [r.id, r.recipe]))
   // Leaving the panel (or switching tool) ends any preview.
@@ -226,11 +226,11 @@ export function LooksPanel(p: Props) {
               exit={{ height: 0, opacity: 0 }}
               onSubmit={(e) => {
                 e.preventDefault()
-                if (naming.trim()) p.onSave(naming.trim(), saveFull)
+                if (naming.trim()) p.onSave(naming.trim(), saveKind)
                 setNaming(null)
               }}
             >
-              <SaveKind full={saveFull} onFull={setSaveFull} />
+              <SaveKind kind={saveKind} onKind={setSaveKind} />
               <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} placeholder="Name this look" maxLength={40} aria-label="Preset name" />
               <button className="tb primary" type="submit" disabled={!naming.trim()}>Save</button>
               <button className="tb" type="button" onClick={() => setNaming(null)}>Cancel</button>

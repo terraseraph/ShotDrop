@@ -11,7 +11,7 @@ import { ChipDial, type DialParam } from './edit/Dial'
 import { Assistant, type AssistantHandle, type Chip, type Turn } from './edit/Assistant'
 import { LooksPanel, type AiLook, type WB } from './edit/LooksPanel'
 import { LOOKS, TONES, type Tone } from '@shared/looks'
-import { EditsPanel, SaveKind } from './edit/EditsPanel'
+import { DEFAULT_KIND, EditsPanel, SaveKind, type PresetKind } from './edit/EditsPanel'
 import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from './edit/Retouch'
 import { Bulk } from './edit/Bulk'
 import './Edit.css'
@@ -102,7 +102,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [hoverLook, setHoverLook] = useState<{ name: string; recipe: Recipe } | null>(null)
   /** Top bar "Save preset": the name being typed (null = closed) and whether it keeps the whole edit. */
   const [presetName, setPresetName] = useState<string | null>(null)
-  const [presetFull, setPresetFull] = useState(true)
+  const [presetKind, setPresetKind] = useState<PresetKind>(DEFAULT_KIND)
   /** Preview shows only what one edit touches (eye in the Edits panel): a mode for the shader, and its label. */
   const [show, setShow] = useState<{ mode: number; hue: number; label: string } | null>(null)
   const [pinOutlines, setPinOutlines] = useState(() => store.get(PIN_KEY, '0') === '1')
@@ -160,6 +160,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   /** A full preset (the whole edit) is applied: no strength slider; taking it off restores the edit from before it. */
   const [appliedFull, setAppliedFull] = useState(false)
   const beforePreset = useRef<Recipe | null>(null)
+  /** The applied full preset brought its own local edits (so taking it off restores the photo's). */
+  const presetLocal = useRef(false)
   const resetLook = (r: Recipe): void => {
     setAppliedFull(false)
     beforePreset.current = null
@@ -507,6 +509,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (full && !off) {
       // The whole edit: light, white balance, colour, effects, radials. This photo's spot fixes and dodge & burn stay.
       if (!appliedFull) beforePreset.current = recipeRef.current
+      presetLocal.current = !!(l.local || l.spots || l.strokes)
       setApplied(id)
       setAppliedFull(true)
       setLookRec({})
@@ -514,7 +517,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       setLookShift({ temp: 0, tint: 0 })
       setTone(TONES[0])
       setWb({ temp: l.temp ?? 0, tint: l.tint ?? 0 })
-      update((r) => sanitize({ ...l, spots: r.spots, strokes: r.strokes }))
+      update((r) => sanitize({ ...l, local: l.local ?? r.local, spots: l.spots ?? r.spots, strokes: l.strokes ?? r.strokes }))
       return
     }
     if (off && appliedFull) {
@@ -524,7 +527,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       setAppliedFull(false)
       if (b) {
         setWb({ temp: b.temp ?? 0, tint: b.tint ?? 0 })
-        update((r) => sanitize({ ...b, spots: r.spots, strokes: r.strokes }))
+        update((r) => sanitize(presetLocal.current ? b : { ...b, local: r.local, spots: r.spots, strokes: r.strokes }))
       }
       return
     }
@@ -610,9 +613,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       setBusy(null)
     }
   }
-  const savePreset = (name: string, full: boolean): void =>
+  const savePreset = (name: string, { full, local }: PresetKind): void =>
     void api
-      .addPreset(name, recipe, full)
+      .addPreset(name, recipe, full, local)
       .then((p) => {
         setPresets((l) => [...l, p])
         setApplied(`preset-${p.id}`)
@@ -1033,7 +1036,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
                     transition={{ duration: 0.12 }}
                     onSubmit={(e) => {
                       e.preventDefault()
-                      if (presetName.trim()) savePreset(presetName.trim(), presetFull)
+                      if (presetName.trim()) savePreset(presetName.trim(), presetKind)
                       setPresetName(null)
                     }}
                     onKeyDown={(e) => {
@@ -1043,7 +1046,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
                       }
                     }}
                   >
-                    <SaveKind full={presetFull} onFull={setPresetFull} />
+                    <SaveKind kind={presetKind} onKind={setPresetKind} />
                     <div className="ed-save-row">
                       <input autoFocus value={presetName} onChange={(e) => setPresetName(e.target.value)} placeholder="Name this preset" maxLength={40} aria-label="Preset name" />
                       <button className="tb primary" type="submit" disabled={!presetName.trim()}>Save</button>

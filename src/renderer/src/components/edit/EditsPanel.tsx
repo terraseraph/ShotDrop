@@ -22,7 +22,7 @@ interface Props {
   /** Select a local tool and open the Local sheet on it. */
   onLocal: (s: NonNullable<Sel>) => void
   /** Save a preset (Looks > My looks): the whole edit, or only the look. */
-  onSavePreset: (name: string, full: boolean) => void
+  onSavePreset: (name: string, kind: PresetKind) => void
   /** Label of the edit whose area the preview is showing, if any; toggle it. */
   show: string | null
   onShow: (s: { mode: number; hue: number; label: string } | null) => void
@@ -35,7 +35,7 @@ const TONE_SHOW: Record<string, number> = { shadows: 2, highlights: 4, whites: 5
 export function EditsPanel(p: Props) {
   const r = p.recipe
   const [naming, setNaming] = useState<string | null>(null)
-  const [saveFull, setSaveFull] = useState(true)
+  const [saveKind, setSaveKind] = useState<PresetKind>(DEFAULT_KIND)
   const changed = (x: DialParam): boolean => x.value !== (x.reset ?? 0)
   const drop = (fn: (n: Recipe) => void) => (): void =>
     p.update((cur) => {
@@ -187,11 +187,11 @@ export function EditsPanel(p: Props) {
             className="lk-save"
             onSubmit={(e) => {
               e.preventDefault()
-              if (naming.trim()) p.onSavePreset(naming.trim(), saveFull)
+              if (naming.trim()) p.onSavePreset(naming.trim(), saveKind)
               setNaming(null)
             }}
           >
-            <SaveKind full={saveFull} onFull={setSaveFull} />
+            <SaveKind kind={saveKind} onKind={setSaveKind} />
             <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} placeholder="Name this preset" maxLength={40} aria-label="Preset name" />
             <button className="tb primary" type="submit" disabled={!naming.trim()}>Save</button>
             <button className="tb" type="button" onClick={() => setNaming(null)}>Cancel</button>
@@ -208,16 +208,27 @@ export function EditsPanel(p: Props) {
   )
 }
 
-/** Preset kind: the whole edit (light, white balance, colour, effects, radials) or only the look (adapts to each photo). */
-export function SaveKind({ full, onFull }: { full: boolean; onFull: (f: boolean) => void }) {
+/** What a preset keeps: everything (the default; local edits only when ticked) or only the look. */
+export interface PresetKind { full: boolean; local: boolean }
+export const DEFAULT_KIND: PresetKind = { full: true, local: false }
+
+export function SaveKind({ kind, onKind }: { kind: PresetKind; onKind: (k: PresetKind) => void }) {
   return (
     <div className="save-kind">
       <div className="seg" role="radiogroup" aria-label="What the preset keeps">
-        <button type="button" role="radio" aria-checked={full} className={full ? 'on' : ''} onClick={() => onFull(true)}>Everything</button>
-        <button type="button" role="radio" aria-checked={!full} className={!full ? 'on' : ''} onClick={() => onFull(false)}>Look only</button>
+        <button type="button" role="radio" aria-checked={kind.full} className={kind.full ? 'on' : ''} onClick={() => onKind({ ...kind, full: true })}>Everything</button>
+        <button type="button" role="radio" aria-checked={!kind.full} className={!kind.full ? 'on' : ''} onClick={() => onKind({ ...kind, full: false })}>Look only</button>
       </div>
+      {kind.full && (
+        <label className="save-kind-local">
+          <input type="checkbox" checked={kind.local} onChange={(e) => onKind({ ...kind, local: e.target.checked })} />
+          Include local edits (radials, spot fixes, dodge &amp; burn)
+        </label>
+      )}
       <span className="save-kind-note">
-        {full ? 'Light, white balance, colour, effects and radials, exactly as now.' : 'Colour, tone and effects; each photo keeps its own exposure and white balance.'} Spot fixes and dodge & burn stay with this photo.
+        {kind.full
+          ? `Light, white balance, colour and effects, exactly as now${kind.local ? ', plus this photo’s local edits in the same places' : '. Each photo keeps its own local edits'}.`
+          : 'Colour, tone and effects; each photo keeps its own exposure, white balance and local edits.'}
       </span>
     </div>
   )
