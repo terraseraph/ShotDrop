@@ -17,6 +17,7 @@ import { Bulk } from './edit/Bulk'
 import { MiniMap } from './edit/MiniMap'
 import { VideoBar } from './edit/VideoBar'
 import { Versions } from './edit/Versions'
+import { PinOverlay, type Pin } from './edit/PinOverlay'
 import './Edit.css'
 import './edit/Editor.css'
 
@@ -133,6 +134,10 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [tone, setTone] = useState<Tone>(TONES[0])
   /** White balance picker: the next click on the photo sets Temp / Tint so that spot is neutral. */
   const [picking, setPicking] = useState(false)
+  /** Pins for the AI: places pointed at on the photo, each with a comment; `pointing` = the next click drops one. */
+  const [pins, setPins] = useState<Pin[]>([])
+  const [pointing, setPointing] = useState(false)
+  const [pinEdit, setPinEdit] = useState<number | null>(null)
   const [presets, setPresets] = useState<Preset[]>([])
   const [aiLooks, setAiLooks] = useState<AiLook[]>([])
   /** AI-suggested requests for this photo (chips in the AI bar). */
@@ -255,6 +260,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setAiLooks([])
     setAiChips([])
     setShow(null)
+    setPins([])
+    setPointing(false)
+    setPinEdit(null)
     setVideo(null)
     setZoom({ s: 1, x: 0, y: 0 })
     setHoverLook(null)
@@ -424,6 +432,18 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (k === 'tint') setWb((w) => ({ ...w, tint: v - lookShift.tint - tone.tint }))
     update((r) => ({ ...r, [k]: v }))
   }
+  /** Drops a pin for the AI where the photo was clicked (zoom-aware: the canvas' box is the zoomed one). */
+  const dropPin = (e: React.PointerEvent): void => {
+    const c = canvas.current
+    if (!c || !work || pins.length >= 9) return
+    const box = c.getBoundingClientRect(), a = work.width / work.height
+    const dw = box.width / box.height > a ? box.height * a : box.width, dh = dw / a
+    const x = (e.clientX - box.left - (box.width - dw) / 2) / dw, y = (e.clientY - box.top - (box.height - dh) / 2) / dh
+    if (x < 0 || y < 0 || x > 1 || y > 1) return
+    setPins((l) => [...l, { x, y, note: '' }])
+    setPinEdit(pins.length)
+  }
+
   /**
    * White balance from a click: averages a small patch of the unedited working image there, finds the Temp / Tint that
    * make it neutral, and keeps any look or colour shift on top (so a warm look stays warm; with none, the spot is grey).
@@ -761,15 +781,22 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     // Save what's on screen first so the AI starts from it.
     clearTimeout(saveTimer.current)
     await api.saveGrade(id, beforeRc).catch(() => undefined)
-    setTurns((t) => [...t, { id: turnId, ask: full ? (text && text !== 'Auto edit' ? `Auto edit: ${text}` : 'Auto edit') : text, before: beforeRc }])
+    const sentPins = pins.length ? pins.map((p) => ({ x: p.x, y: p.y, note: p.note })) : undefined
+    const pinLabel = sentPins ? ` · 📍${sentPins.map((p, i) => `${i + 1}${p.note ? ` ${p.note}` : ''}`).join(', ')}` : ''
+    setTurns((t) => [...t, { id: turnId, ask: (full ? (text && text !== 'Auto edit' ? `Auto edit: ${text}` : 'Auto edit') : text) + pinLabel, before: beforeRc }])
     setBusy('ai')
     try {
       const history = turns.filter((t) => !t.undone && t.reply).map((t) => t.ask)
-      const g = full ? await api.aiEdit(id, { model: m, note: text === 'Auto edit' ? '' : text, look, passes }) : await api.aiRefine(id, { model: m, note: text, look, history })
+      const g = full ? await api.aiEdit(id, { model: m, note: text === 'Auto edit' ? '' : text, look, passes, pins: sentPins }) : await api.aiRefine(id, { model: m, note: text, look, history, pins: sentPins })
       if (idRef.current !== id) return
       if (full) resetLook(g.recipe)
       takeSaved(g.recipe, g.meta)
       setTurns((t) => t.map((x) => (x.id === turnId ? { ...x, reply: g.recipe.reason || 'Done.' } : x)))
+      if (sentPins) {
+        setPins([])
+        setPointing(false)
+        setPinEdit(null)
+      }
     } catch (e) {
       setTurns((t) => t.map((x) => (x.id === turnId ? { ...x, error: (e as Error).message } : x)))
     } finally {
@@ -929,8 +956,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   // ---- keyboard: \ hold to compare, Y split, Alt+1..6 tools, Ctrl+Z / Ctrl+Shift+Z, Ctrl+Shift+C / V, A assistant, Esc
   const zoomRef = useRef({ toggle: (): void => undefined, step: (_f: number): void => undefined })
   zoomRef.current = { toggle: () => (zoom.s > 1 ? setZoom({ s: 1, x: 0, y: 0 }) : zoomTo(2)), step: (f: number) => zoomTo(zoom.s * f) }
-  const keyRef = useRef({ undo, redo, copySettings, pasteSettings, setTool, tool, picking })
-  keyRef.current = { undo, redo, copySettings, pasteSettings, setTool, tool, picking }
+  const keyRef = useRef({ undo, redo, copySettings, pasteSettings, setTool, tool, picking, pointing })
+  keyRef.current = { undo, redo, copySettings, pasteSettings, setTool, tool, picking, pointing }
   useEffect(() => {
     const typing = (e: KeyboardEvent): boolean => !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select')
     const down = (e: KeyboardEvent): void => {
@@ -959,6 +986,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       if ((e.key === 'm' || e.key === 'M') && k.tool === 'local') return (setBrush((b) => ({ ...b, marks: b.marks === false })), stop())
       if (e.key === 'a' || e.key === 'A') return (aiBar.current?.focus(), stop())
       if (e.key === 'Escape' && k.picking) return (setPicking(false), stop())
+      if (e.key === 'Escape' && k.pointing) return (setPointing(false), setPinEdit(null), stop())
       if (e.key === 'w' || e.key === 'W') return (setPicking((v) => !v), stop())
       if (e.key === 'Escape' && k.tool) return (k.setTool(null), stop())
     }
@@ -1399,9 +1427,13 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         </div>
         <div
           ref={stage}
-          className={`edit-canvas ${work ? 'ready' : ''} ${splitOn ? 'split' : ''} ${dragging ? 'drag' : ''} ${picking ? 'picking' : ''} ${zoom.s > 1 ? 'zoomed' : ''} ${spaceDown ? 'can-pan' : ''} ${pan.current ? 'panning' : ''}`}
+          className={`edit-canvas ${work ? 'ready' : ''} ${pointing ? 'pointing' : ''} ${splitOn ? 'split' : ''} ${dragging ? 'drag' : ''} ${picking ? 'picking' : ''} ${zoom.s > 1 ? 'zoomed' : ''} ${spaceDown ? 'can-pan' : ''} ${pan.current ? 'panning' : ''}`}
           style={{ ['--p' as string]: `${split}%` }}
           onPointerDown={(e) => {
+            if (pointing && e.button === 0 && !spaceDown) {
+              dropPin(e)
+              return
+            }
             // Pan: Space+drag or middle button anywhere; a plain drag too when zoomed in (outside Local and picking).
             if (!splitOn && (e.button === 1 || (spaceDown && e.button === 0) || (zoom.s > 1 && e.button === 0 && tool !== 'local' && !picking))) {
               e.preventDefault()
@@ -1441,6 +1473,21 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           <div className="edit-zoom" style={{ transform: zoom.s > 1 ? `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` : undefined }}>
             <img className="edit-thumb" src={api.thumbUrl(shot)} alt="" aria-hidden />
             <canvas ref={canvas} className="edit-gl" aria-label={`${shot.name}, edited preview`} />
+            {work && pins.length > 0 && !before && !splitOn && (
+              <PinOverlay
+                pins={pins}
+                editing={pinEdit}
+                w={work.width}
+                h={work.height}
+                zoom={zoom.s}
+                onNote={(i, note) => setPins((l) => l.map((p, j) => (j === i ? { ...p, note } : p)))}
+                onDone={() => setPinEdit(null)}
+                onRemove={(i) => {
+                  setPins((l) => l.filter((_, j) => j !== i))
+                  setPinEdit(null)
+                }}
+              />
+            )}
             {tool === 'local' && work && !before && !splitOn && (
               <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} brush={brush} sampler={sampler} auto={!pinOutlines} zoom={zoom.s} />
             )}
@@ -1555,6 +1602,17 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           ready={!!work}
           onAsk={(t, full, passes) => void ask(t, full, passes)}
           onAuto={() => void runAuto()}
+          pins={isVideo ? undefined : pins}
+          pointing={pointing}
+          onPoint={isVideo ? undefined : () => {
+            setPointing((v) => !v)
+            setPinEdit(null)
+          }}
+          onPinEdit={(i) => setPinEdit(i)}
+          onPinRemove={(i) => {
+            setPins((l) => l.filter((_, j) => j !== i))
+            setPinEdit(null)
+          }}
           suggested={aiChips}
           suggesting={busy === 'suggest'}
           onSuggest={() => void runSuggest()}

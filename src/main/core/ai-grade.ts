@@ -103,12 +103,13 @@ Reply with the JSON object only: no words before or after it.`, jpeg, Math.round
    * Conversation turn: the photographer says what to change; the model returns the COMPLETE updated recipe (global
    * grade and local tools), changing only what the request needs. Sees the current render with grid and tools outlined.
    */
-  async refine(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; history: string[]; source: 'raw' | 'jpeg' | 'video' }): Promise<{ recipe: Recipe; model: string }> {
+  async refine(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; history: string[]; source: 'raw' | 'jpeg' | 'video'; pins?: { x: number; y: number; note: string }[] }): Promise<{ recipe: Recipe; model: string }> {
     const text = [
       this.context(o),
       `Mood to keep: ${o.look}`,
       o.history.length ? `Earlier requests in this conversation (already applied): ${o.history.map((h) => `"${h}"`).join('; ')}` : '',
       `The photographer now asks: ${o.note}`,
+      pinLines(o.pins),
       'The image above has the current recipe applied, with a coordinate grid and the local tools outlined and numbered (L = radial, S = spot, D/B = dodge/burn).'
     ].filter(Boolean).join('\n')
     const r = await this.ask(o.modelId, REFINE_SYSTEM, text, o.jpeg, 3500)
@@ -263,3 +264,13 @@ Recipe fields (omit a field to remove it):
 - strokes: dodge (+) / burn (-) brush strokes [{"pts": [[x,y],...], "r" 0.005..0.1, "amount" -60..60, "soft" 0..100}]
 Positions use the grid: x 0 left .. 1 right, y 0 top .. 1 bottom. Keep it natural and flattering; small requests deserve small changes. When they ask for a stylised look (neon, cyberpunk, vaporwave, infrared, duotone, film stock...), go bold: big hue shifts, strong split toning, glow, heavy white balance shifts, while keeping exposure and retouching.
 Reply with JSON only: the full recipe object plus "reason": one short sentence saying what you changed.`
+
+/** Pins the photographer placed (also drawn on the image as magenta P1, P2...). */
+function pinLines(pins?: { x: number; y: number; note: string }[]): string {
+  if (!pins?.length) return ''
+  return [
+    'They pointed at places on the photo (magenta numbered pins P1, P2... on the image):',
+    ...pins.map((p, i) => `- P${i + 1} at x ${p.x.toFixed(3)}, y ${p.y.toFixed(3)}: ${p.note.trim() ? `"${p.note.trim()}"` : '(no comment: use the request)'}`),
+    "Make each pin's change at that place (a radial, spot or dodge/burn centred on it, sized to what's under the pin); keep the rest as it is unless the request says otherwise."
+  ].join('\n')
+}

@@ -24,6 +24,12 @@ interface Props {
   suggesting: boolean
   onSuggest: () => void
   onUndo: (id: number) => void
+  /** Pins on the photo for the AI (pointing = the next click on the photo drops one). Hidden when not offered. */
+  pins?: { x: number; y: number; note: string }[]
+  pointing?: boolean
+  onPoint?: () => void
+  onPinEdit?: (i: number) => void
+  onPinRemove?: (i: number) => void
   mobile: boolean
   toast: (t: string, tone?: 'error' | 'info') => void
 }
@@ -156,8 +162,9 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
 
   const send = (t: string, full = false): void => {
     const v = [...picked.map((c) => c.ask), t.trim()].filter(Boolean).join('; ')
-    if (!v && !full) return
-    p.onAsk(v || 'Auto edit', full, passes)
+    const pinned = (p.pins?.length ?? 0) > 0
+    if (!v && !full && !pinned) return
+    p.onAsk(v || (full ? 'Auto edit' : 'Make the changes noted at the pins'), full, passes)
     setText('')
     setPicked([])
     setPop('none')
@@ -379,6 +386,12 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
       >
         <span className="ab-spark"><Sparkle /></span>
         <div className="ab-field">
+          {p.pins?.map((pin, i) => (
+            <span key={`pin${i}`} className="ab-tag ab-pin" title={pin.note || 'No comment yet: click to add one'}>
+              <button type="button" className="ab-pin-t" onClick={() => p.onPinEdit?.(i)}>📍{i + 1}{pin.note ? ` ${pin.note.length > 18 ? pin.note.slice(0, 18) + '…' : pin.note}` : ''}</button>
+              <button type="button" onClick={() => p.onPinRemove?.(i)} aria-label={`Remove pin ${i + 1}`}><Icon name="close" size={9} /></button>
+            </span>
+          ))}
           {picked.map((c) => (
             <span key={c.label} className="ab-tag" title={c.ask}>
               {c.label}
@@ -404,6 +417,11 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
           aria-label="Ask AI"
         />
         </div>
+        {p.onPoint && (
+          <button type="button" className={`ab-btn ab-point ${p.pointing ? 'on' : ''}`} disabled={!p.ready || p.busy || none} onClick={p.onPoint} title={p.pointing ? 'Click the photo to drop a pin (Esc when done)' : 'Point at places on the photo and say what to change there'} aria-pressed={!!p.pointing}>
+            📍{!p.mobile && <span>{p.pointing ? 'Pointing…' : 'Point'}</span>}
+          </button>
+        )}
         {!p.mobile && (
           <button type="button" className="ab-btn great" disabled={!p.ready || p.busy || none} onClick={() => send(text, true)} title="A full grade and retouch, following anything picked or typed">
             Auto edit
@@ -416,7 +434,7 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
         <button type="button" className={`ab-btn ${pop === 'settings' ? 'on' : ''}`} onClick={() => setPop((x) => (x === 'settings' ? 'none' : 'settings'))} title="AI settings" aria-label="AI settings">
           <Icon name="settings" size={14} />
         </button>
-        <button className="ab-send" type="submit" disabled={!p.ready || p.busy || none || (!text.trim() && !picked.length)} aria-label="Send">
+        <button className="ab-send" type="submit" disabled={!p.ready || p.busy || none || (!text.trim() && !picked.length && !p.pins?.length)} aria-label="Send">
           <Icon name="next" size={14} />
         </button>
       </form>

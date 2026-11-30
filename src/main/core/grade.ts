@@ -26,6 +26,9 @@ const MAGIC = 'SDW1'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' | 'video' }
 /** A video being edited: its length and size, the frame shown in the editor, and the key frames the AI looks at. */
+/** A place the photographer points at for the AI (photo coordinates 0..1) and what they want there. */
+export interface Pin { x: number; y: number; note: string }
+
 /** One of a photo's versions (e.g. "Pop art", "Boudoir"): each a complete edit, exported to its own file. */
 export interface Version { id: number; name: string; active: boolean; edited: boolean }
 export interface VideoState { duration: number; width: number; height: number; fps: number; t: number; keys: number[] }
@@ -347,7 +350,7 @@ export class GradeService {
   }
 
   /** The photo at 1024px with all of `rc` applied, for a vision model; optionally a coordinate grid and tool outlines. */
-  private async preview(shotId: number, rc: Recipe, o: { grid?: boolean; tools?: boolean } = {}): Promise<Buffer> {
+  private async preview(shotId: number, rc: Recipe, o: { grid?: boolean; tools?: boolean; pins?: Pin[] } = {}): Promise<Buffer> {
     if (this.source(shotId) === 'video') {
       const v = await this.video(shotId)
       if (v.keys.length > 1) return this.contactSheet(this.files(shotId).video!, v.keys, rc)
@@ -364,7 +367,7 @@ export class GradeService {
       }
     const out = await pipeline((i, c) => lin[i * 3 + c], w, h, rc, this.base(shotId), false)
     let jpeg: Buffer = await sharp(out, { raw: { width: w, height: h, channels: 3 } }).jpeg({ quality: 85 }).toBuffer()
-    if (o.grid || o.tools) jpeg = await annotate(jpeg, o.tools ? rc : null, !!o.grid)
+    if (o.grid || o.tools || o.pins?.length) jpeg = await annotate(jpeg, o.tools ? rc : null, !!o.grid, o.pins)
     return jpeg
   }
 
@@ -550,10 +553,11 @@ export class GradeService {
    * earlier ones. With passes > 1 the model then reviews its own result (rendered, with its tools outlined and numbered)
    * and returns a corrected set, keeping the photo's look.
    */
-  async aiRetouch(shotId: number, o: { model?: string; note?: string; look?: string; passes?: number }): Promise<GradeState & { passes: number }> {
+  async aiRetouch(shotId: number, o: { model?: string; note?: string; look?: string; passes?: number; pins?: Pin[] }): Promise<GradeState & { passes: number }> {
     if (!this.lib.get(shotId)) throw new Error('Shot not found')
     const start = this.get(shotId).recipe
-    const ctx = { stats: await this.analyse(shotId), exif: this.exif(shotId), note: o.note ?? '', look: o.look ?? DEFAULT_LOOK, source: this.source(shotId) }
+    const note = [o.note ?? '', pinText(o.pins)].filter(Boolean).join('\n')
+    const ctx = { stats: await this.analyse(shotId), exif: this.exif(shotId), note, look: o.look ?? DEFAULT_LOOK, source: this.source(shotId) }
     const apply = async (cur: Recipe, t: Recipe): Promise<Recipe> => ({
       ...cur,
       vignette: t.vignette ?? cur.vignette,
@@ -569,7 +573,7 @@ export class GradeService {
     let done = 0
     for (let n = 0; n < passes; n++) {
       const review = n > 0
-      const jpeg = await this.preview(shotId, rc, { grid: true, tools: review })
+      const jpeg = await this.preview(shotId, rc, { grid: true, tools: review, pins: o.pins })
       const r = await this.ai.retouch({ modelId: o.model, jpeg, ...ctx, current: rc, review })
       model = r.model
       done++
@@ -581,10 +585,10 @@ export class GradeService {
   }
 
   /** AI edit: a whole-photo grade, then retouching (with review passes). One button for both. */
-  async aiEdit(shotId: number, o: { model?: string; look?: string; note?: string; passes?: number }): Promise<GradeState & { passes: number }> {
+  async aiEdit(shotId: number, o: { model?: string; look?: string; note?: string; passes?: number; pins?: Pin[] }): Promise<GradeState & { passes: number }> {
     const g = await this.aiGrade(shotId, { model: o.model, look: o.look })
     if (this.source(shotId) === 'video') return { ...g, passes: 1 }
-    const r = await this.aiRetouch(shotId, { model: o.model, note: o.note, look: o.look, passes: o.passes })
+    const r = await this.aiRetouch(shotId, { model: o.model, note: o.note, look: o.look, passes: o.passes, pins: o.pins })
     // One short line for the AI bar: the first sentence of each step's reason.
     const first = (t?: string): string | undefined => t?.match(/^.*?[.!?](\s|$)/)?.[0].trim() ?? t
     const reason = [first(g.recipe.reason), r.recipe.reason !== g.recipe.reason ? first(r.recipe.reason) : undefined].filter(Boolean).join(' ')
@@ -592,12 +596,12 @@ export class GradeService {
   }
 
   /** Conversation turn: change the current edit as asked (first turn with nothing edited yet: a full AI edit). */
-  async aiRefine(shotId: number, o: { model?: string; look?: string; note: string; history?: string[] }): Promise<GradeState> {
+  async aiRefine(shotId: number, o: { model?: string; look?: string; note: string; history?: string[]; pins?: Pin[] }): Promise<GradeState> {
     if (!this.lib.get(shotId)) throw new Error('Shot not found')
     const current = this.get(shotId).recipe
-    if (!Object.keys(current).some((k) => k !== 'reason')) return this.aiEdit(shotId, { model: o.model, look: o.look, note: o.note, passes: 1 })
-    const jpeg = await this.preview(shotId, current, { grid: true, tools: true })
-    const r = await this.ai.refine({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, note: o.note, look: o.look ?? DEFAULT_LOOK, history: o.history ?? [], source: this.source(shotId) })
+    if (!Object.keys(current).some((k) => k !== 'reason')) return this.aiEdit(shotId, { model: o.model, look: o.look, note: o.note, passes: 1, pins: o.pins })
+    const jpeg = await this.preview(shotId, current, { grid: true, tools: true, pins: o.pins })
+    const r = await this.ai.refine({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, note: o.note, look: o.look ?? DEFAULT_LOOK, history: o.history ?? [], source: this.source(shotId), pins: o.pins })
     // Spots the model added or moved snap onto marks; ones it kept stay exactly where they were.
     const same = (a: Spot, b: Spot): boolean => Math.abs(a.x - b.x) < 1e-4 && Math.abs(a.y - b.y) < 1e-4
     const kept = (r.recipe.spots ?? []).filter((s) => current.spots?.some((c) => same(c, s))).map((s) => current.spots!.find((c) => same(c, s))!)
@@ -846,7 +850,7 @@ async function toJpeg(disp: Float32Array, w: number, h: number, edge: number, q:
 
 /** Over a model preview: a faint labelled 10% grid (x 0..1 left to right, y top to bottom), and optionally the current
  *  tools outlined and numbered (L1.. radials, S1.. spots, D1/B1.. dodge/burn strokes) so the model can review them. */
-async function annotate(jpeg: Buffer, tools: Recipe | null, grid: boolean): Promise<Buffer> {
+async function annotate(jpeg: Buffer, tools: Recipe | null, grid: boolean, pins?: Pin[]): Promise<Buffer> {
   const m = await sharp(jpeg).metadata()
   const W = m.width ?? 1024, H = m.height ?? 683, long = Math.max(W, H)
   let lines = '', labels = '', shapes = ''
@@ -873,6 +877,12 @@ async function annotate(jpeg: Buffer, tools: Recipe | null, grid: boolean): Prom
     const c = st.amount > 0 ? '#ffffff' : '#ff6b6b'
     shapes += `<polyline points="${st.pts.map(([x, y]) => `${x * W},${y * H}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2" stroke-dasharray="4 3"/>`
     labels += tag(st.pts[0][0] * W + 4, st.pts[0][1] * H - 4, `${st.amount > 0 ? 'D' : 'B'}${i + 1}`, c)
+  })
+  // The photographer's pins: bold magenta, numbered P1, P2... (their request refers to them).
+  pins?.forEach((p, i) => {
+    const x = p.x * W, y = p.y * H
+    shapes += `<circle cx="${x}" cy="${y}" r="16" fill="none" stroke="#ff2bd6" stroke-width="3"/><circle cx="${x}" cy="${y}" r="3" fill="#ff2bd6"/>`
+    labels += `<text x="${x + 19}" y="${y + 5}" fill="#ff2bd6" font-size="16" font-weight="bold">P${i + 1}</text>`
   })
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><g stroke="rgba(255,255,255,0.35)" stroke-width="1">${lines}</g>${shapes}<g font-family="sans-serif" font-size="12" fill="rgba(255,255,255,0.85)" stroke="rgba(0,0,0,0.6)" stroke-width="0.6" paint-order="stroke">${labels}</g></svg>`
   return sharp(jpeg).composite([{ input: Buffer.from(svg), top: 0, left: 0 }]).jpeg({ quality: 85 }).toBuffer()
@@ -914,4 +924,14 @@ function renderInWorker(job: RenderJob): Promise<Buffer> {
     })
     w.postMessage({ ...job, src: { ...job.src, data: own } }, [own.buffer])
   })
+}
+
+/** The photographer's pins as lines for the model (the preview shows them as magenta P1, P2...). */
+export function pinText(pins?: Pin[]): string {
+  if (!pins?.length) return ''
+  return [
+    'They pointed at places on the photo (magenta numbered pins P1, P2... drawn on the image; x 0 left .. 1 right, y 0 top .. 1 bottom):',
+    ...pins.map((p, i) => `- P${i + 1} at x ${p.x.toFixed(3)}, y ${p.y.toFixed(3)}: ${p.note.trim() ? `"${p.note.trim()}"` : '(no comment: use the request)'}`),
+    'Apply each pin\'s change at that place (a radial, spot or dodge/burn centred there), sized to the thing under the pin.'
+  ].join('\n')
 }
