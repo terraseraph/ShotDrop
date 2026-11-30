@@ -57,6 +57,25 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
   const [recipe, setRecipe] = useState<Recipe>({})
   const [meta, setMeta] = useState<RecipeMeta | null>(null)
   const [before, setBefore] = useState(false)
+  // Compare slider: original (left) vs edited (right), like the Compare screen's before/after.
+  const [splitOn, setSplitOn] = useState(false)
+  const [split, setSplit] = useState(50)
+  const [dragging, setDragging] = useState(false)
+  const [beforeUrl, setBeforeUrl] = useState<string | null>(null)
+  const stage = useRef<HTMLDivElement>(null)
+  const splitAt = (e: React.PointerEvent): number => {
+    const r = stage.current!.getBoundingClientRect()
+    return Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100))
+  }
+  const splitDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (e.button !== 0) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    setDragging(true)
+    setSplit(splitAt(e))
+  }
+  const splitMove = (e: React.PointerEvent): void => {
+    if (dragging) setSplit(splitAt(e))
+  }
   const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | 'retouch' | null>(null)
   const [tab, setTabState] = useState<Tab>(() => (['looks', 'adjust', 'retouch'].includes(store.get(TAB_KEY, '')) ? (store.get(TAB_KEY, 'adjust') as Tab) : 'adjust'))
   const [applied, setApplied] = useState<string | null>(null)
@@ -118,6 +137,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
     setAiLooks([])
     setSel(null)
     setAdding(null)
+    setBeforeUrl(null)
     if (shotId === null) return
     const ctl = new AbortController()
     const raw = !!shot?.files.some((f) => f.kind === 'raw')
@@ -127,7 +147,13 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
         if (ctl.signal.aborted) return
         setRecipe(g.recipe)
         setMeta(g.meta)
-        glRef.current?.setImage(w)
+        const gl = glRef.current
+        if (gl) {
+          gl.setImage(w)
+          // The "Original" side of the compare slider: the photo as shot (no edits), snapshotted once per photo.
+          gl.draw(prepare(NO_EDIT, w.raw ? BASE_RAW : BASE_JPEG))
+          setBeforeUrl(gl.canvas.toDataURL('image/jpeg', 0.92))
+        }
         setWork(w)
       })
       .catch((e) => !ctl.signal.aborted && setErr((e as Error).message))
@@ -189,11 +215,20 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
     const up = (e: KeyboardEvent): void => {
       if (e.key === '\\') setBefore(false)
     }
+    const yKey = (e: KeyboardEvent): void => {
+      if ((e.target as HTMLElement).closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'y' || e.key === 'Y') {
+        setSplitOn((v) => !v)
+        e.preventDefault()
+      }
+    }
+    window.addEventListener('keydown', yKey)
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     return () => {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
+      window.removeEventListener('keydown', yKey)
     }
   }, [])
 
@@ -361,13 +396,31 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
     <div className={`edit-row ${mobile ? 'mobile' : ''}`}>
       <div className="edit-stage">
         <div
-          className={`edit-canvas ${work ? 'ready' : ''}`}
-          onPointerDown={tab === 'retouch' ? undefined : () => setBefore(true)}
-          onPointerUp={() => setBefore(false)}
+          ref={stage}
+          className={`edit-canvas ${work ? 'ready' : ''} ${splitOn ? 'split' : ''} ${dragging ? 'drag' : ''}`}
+          style={{ ['--p' as string]: `${split}%` }}
+          onPointerDown={splitOn ? splitDown : tab === 'retouch' ? undefined : () => setBefore(true)}
+          onPointerMove={splitOn ? splitMove : undefined}
+          onPointerUp={(e) => {
+            setBefore(false)
+            if (dragging) {
+              setDragging(false)
+              e.currentTarget.releasePointerCapture?.(e.pointerId)
+            }
+          }}
           onPointerLeave={() => setBefore(false)}
         >
           <img className="edit-thumb" src={api.thumbUrl(shot)} alt="" aria-hidden />
           <canvas ref={canvas} className="edit-gl" aria-label={`${shot.name}, edited preview`} />
+          {splitOn && beforeUrl && (
+            <>
+              {/* The photo as shot, over the left of the divider; the live edit shows through on the right. */}
+              <img className="edit-split-before" src={beforeUrl} alt={`${shot.name} as shot`} draggable={false} />
+              <div className="ba-handle" aria-hidden><div className="ba-knob">‹›</div></div>
+              <span className="badge chipx edit-split-lab l">Original</span>
+              <span className="badge chipx edit-split-lab r">Edited</span>
+            </>
+          )}
           <AnimatePresence>
             {(loading || err) && (
               <motion.div className={`edit-status ${err ? 'bad' : ''}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
@@ -376,11 +429,24 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
             )}
           </AnimatePresence>
           {before && work && <span className="badge chipx edit-before">Before</span>}
-          {hist && !before && <EditHistogram {...hist} />}
-          {tab === 'retouch' && work && !before && (
+          {hist && !before && !splitOn && <EditHistogram {...hist} />}
+          {tab === 'retouch' && work && !before && !splitOn && (
             <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} />
           )}
-          <div className="edit-hint">{tab === 'retouch' ? <>Hold <span className="key">\</span> to compare</> : mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}</div>
+          {work && (
+            <button
+              className={`badge chipx edit-split-btn ${splitOn ? 'lit' : ''}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setSplitOn((s) => !s)}
+              aria-pressed={splitOn}
+              title="Compare original and edited with a slider (Y)"
+            >
+              {!mobile && <span className="key">Y</span>} {splitOn ? 'Close compare' : 'Compare'}
+            </button>
+          )}
+          <div className="edit-hint">
+            {splitOn ? 'Drag to compare' : tab === 'retouch' ? <>Hold <span className="key">\</span> to compare</> : mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}
+          </div>
         </div>
       </div>
 
