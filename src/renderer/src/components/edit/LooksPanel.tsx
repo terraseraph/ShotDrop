@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { prepare, sanitize, withLook, type Base, type Recipe } from '@shared/grade'
-import { LOOKS, LOOK_GROUPS, TONES, type Look, type Tone } from '@shared/looks'
+import { LOOKS, LOOK_GROUPS, TONES, withPop, type Look, type Tone } from '@shared/looks'
 import type { Preset } from '../../api'
 import { GradeGL, shrinkWorking, type Working } from '../../grade/gl'
 import { Icon } from '../Icon'
@@ -41,6 +41,7 @@ interface Props {
 interface Card { id: string; name: string; sub?: string; recipe: Recipe; presetId?: number; swatch?: string; full?: boolean }
 
 const THUMB = 240
+const POP_KEY = 'shotdrop.edit.colourPop'
 
 /** The looks gallery: every card is the current photo rendered with that look (and the photo's own corrections). */
 export function LooksPanel(p: Props) {
@@ -48,6 +49,22 @@ export function LooksPanel(p: Props) {
   const [naming, setNaming] = useState<string | null>(null)
   const [saveKind, setSaveKind] = useState<PresetKind>(DEFAULT_KIND)
   const [theme, setTheme] = useState('')
+  // Colour pop: built-in looks keep their character but accent colours (red heels, tattoos, hair) stay vivid.
+  const [pop, setPopState] = useState(() => {
+    try {
+      return localStorage.getItem(POP_KEY) !== '0'
+    } catch {
+      return true
+    }
+  })
+  const setPop = (v: boolean): void => {
+    setPopState(v)
+    try {
+      localStorage.setItem(POP_KEY, v ? '1' : '0')
+    } catch {
+      /* not remembered */
+    }
+  }
   const glRef = useRef<{ gl: GradeGL; canvas: HTMLCanvasElement } | null>(null)
   const small = useMemo(() => (p.work ? shrinkWorking(p.work, THUMB) : null), [p.work])
   const tone = TONES.find((t) => t.id === p.tone) ?? TONES[0]
@@ -56,7 +73,7 @@ export function LooksPanel(p: Props) {
   const lookRecipe = (look: Recipe): Recipe => withLook(p.recipe, { ...look, temp: (look.temp ?? 0) + tone.temp, tint: (look.tint ?? 0) + tone.tint }, p.wb)
   const toneRecipe = (t: Tone): Recipe => sanitize({ ...p.recipe, temp: p.wb.temp + p.lookShift.temp + t.temp, tint: p.wb.tint + p.lookShift.tint + t.tint })
 
-  const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
+  const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: pop ? withPop(l.recipe, l.group) : l.recipe }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
   const sections = LOOK_GROUPS.map((g) => ({ ...g, cards: byGroup(g.id) }))
   const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id, full: x.full, sub: x.full ? (x.recipe.local || x.recipe.spots || x.recipe.strokes ? 'The whole edit, with local edits' : 'The whole edit') : undefined }))
@@ -157,6 +174,10 @@ export function LooksPanel(p: Props) {
           </motion.section>
         )}
       </AnimatePresence>
+      <label className="lk-pop" title="Built-in looks keep their style, with richer accent colours (reds, blues, greens, magentas). Skin tones are left alone.">
+        <input type="checkbox" checked={pop} onChange={(e) => setPop(e.target.checked)} />
+        <span><b>Colour pop</b> · keep accents vivid (red heels, tattoos, hair) in every look</span>
+      </label>
       <nav className="lk-jump" aria-label="Look groups">
         {sections.map((g) => (
           <button key={g.id} onClick={() => jump(g.id)}>{g.title}</button>

@@ -159,12 +159,15 @@ Sliders (all optional, omit any you leave at 0):
 - vibrance (boosts muted colours, protects skin), saturation: -100..100
 - hsl: per band (${HSL_BANDS.join(', ')}), each {"h": hue shift -100..100, "s": saturation -100..100, "l": luminance -100..100}
 - grade: colour grading wheels {"shadows": {"hue": 0-360, "sat": 0-100}, "midtones": {...}, "highlights": {...}, "balance": -100..100}. Hue 30-45 is amber/warm, 180-220 teal. sat 10-25 is already clearly visible.
+- curve: optional tone curve, [[x, y], ...] 0..1 points in display space, applied after the sliders. A lifted first point ([0, 0.06]) gives a soft matte fade; a gentle S ([[0,0],[0.25,0.22],[0.75,0.78],[1,1]]) adds punch. Omit it when the sliders are enough.
+- glow: 0..100, soft bloom from the bright areas. 10-25 flatters skin and gives a dreamy finish; more only for a stylised look.
+- focus: {"range": "shadows"|"midtones"|"highlights", "darken": 0..100, "desat": 0..100}: keeps that tonal range and darkens / desaturates the rest. Use it only when a dramatic, low-key or lit-only mood suits the photo (range "highlights", darken 30-60), never as a default.
 Rules:
 - Fix technical problems first (colour cast, exposure, clipped highlights), then the look. Skin tones matter most.
 - Be decisive but natural; never make skin orange or grey.
 - "reason": one short plain sentence, for a beginner, on what you changed and why.
 Reply with JSON only, no prose around it:
-{"exposure": 0.3, "temp": 20, "tint": -5, "contrast": -10, "highlights": -20, "shadows": 20, "whites": 0, "blacks": 5, "vibrance": 10, "saturation": 0, "hsl": {"orange": {"s": -5, "l": 8}}, "grade": {"highlights": {"hue": 40, "sat": 12}}, "reason": "..."}`
+{"exposure": 0.3, "temp": 20, "tint": -5, "contrast": -10, "highlights": -20, "shadows": 20, "whites": 0, "blacks": 5, "vibrance": 10, "saturation": 0, "hsl": {"orange": {"s": -5, "l": 8}}, "grade": {"highlights": {"hue": 40, "sat": 12}}, "glow": 10, "reason": "..."}`
 
 async function callModel(m: AiModel, key: string, system: string, text: string, jpeg: Buffer, maxTokens = 1500): Promise<string> {
   const b64 = jpeg.toString('base64')

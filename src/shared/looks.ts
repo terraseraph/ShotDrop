@@ -1,7 +1,7 @@
 // Built-in looks for the Edit gallery. A look is the creative part of a recipe: applying one keeps the photo's own
 // exposure and retouching, and its temp/tint are a colour shift on top of the photo's white balance correction (see
 // withLook in grade.ts). Tuned on warm, intimate indoor portraits.
-import type { Recipe } from './grade'
+import type { HslBand, Recipe } from './grade'
 
 export interface Look { id: string; name: string; description: string; recipe: Recipe; group: LookGroup }
 export type LookGroup = 'boudoir' | 'portrait' | 'pinup' | 'fantasy' | 'cinema' | 'mood' | 'colour' | 'bold' | 'vintage' | 'soft' | 'mono'
@@ -594,3 +594,20 @@ export const TONES: Tone[] = [
   { id: 'teal', name: 'Teal', temp: -18, tint: -14, swatch: '#8cc2c0' },
   { id: 'fresh', name: 'Fresh green', temp: 0, tint: -16, swatch: '#b5cf9c' }
 ]
+
+/** Technicolor-style accent saturation added by Colour pop: the bright accents (red heels, tattoo ink, dyed hair)
+ *  get richer. Skin sits between red and orange, so orange is pulled back a little to cancel the red boost's spill:
+ *  on test swatches accents gain about 25-35% colour, skin under 10%. */
+const POP: Partial<Record<HslBand, number>> = { red: 35, orange: -18, magenta: 25, purple: 20, blue: 25, aqua: 20, green: 15, yellow: 10 }
+
+/**
+ * A look with Colour pop: its own character, plus richer accent colours. Looks that are meant
+ * to be colourless (black and white, bleach bypass) or are already that saturated (Technicolor) are left as they are.
+ */
+export function withPop(r: Recipe, group?: string): Recipe {
+  if (group === 'mono' || (r.saturation ?? 0) <= -50 || (r.saturation ?? 0) >= 20) return r
+  const clamp = (v: number): number => Math.max(-100, Math.min(100, v))
+  const hsl: NonNullable<Recipe['hsl']> = { ...r.hsl }
+  for (const [b, add] of Object.entries(POP) as [HslBand, number][]) hsl[b] = { ...hsl[b], s: clamp((hsl[b]?.s ?? 0) + add) }
+  return { ...r, hsl }
+}
