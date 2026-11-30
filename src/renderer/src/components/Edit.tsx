@@ -98,6 +98,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [beforeUrl, setBeforeUrl] = useState<string | null>(null)
   const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
   const [showHist, setShowHist] = useState(true)
+  /** A look card under the pointer, shown on the photo until the pointer leaves (not applied). */
+  const [hoverLook, setHoverLook] = useState<{ name: string; recipe: Recipe } | null>(null)
   /** Top bar "Save preset": the name being typed (null = closed) and whether it keeps the whole edit. */
   const [presetName, setPresetName] = useState<string | null>(null)
   const [presetFull, setPresetFull] = useState(true)
@@ -214,6 +216,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setAiLooks([])
     setAiChips([])
     setShow(null)
+    setHoverLook(null)
     setPresetName(null)
     setPicking(false)
     setSel(null)
@@ -252,7 +255,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   }, [shotId])
 
   const base = work?.raw ? BASE_RAW : BASE_JPEG
-  const shown = before ? NO_EDIT : recipe
+  const shown = before ? NO_EDIT : hoverLook?.recipe ?? recipe
   const prepared = useMemo(() => prepare(shown, base), [shown, base])
 
   // A new context (after a remount or a restore) needs the photo uploaded again.
@@ -885,6 +888,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           lookShift={lookShift}
           tone={tone.id}
           onTone={(x) => applyTone(x)}
+          onPreview={setHoverLook}
           onApply={applyLook}
           strength={strength}
           onStrength={appliedFull ? undefined : applyStrength}
@@ -1096,6 +1100,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             )}
           </AnimatePresence>
           {before && work && <span className="badge chipx edit-before">Before</span>}
+          {hoverLook && !before && <span className="badge chipx lit edit-previewing">Previewing: {hoverLook.name}</span>}
           {picking && (
             <span className="badge chipx lit edit-picking">
               Click something that should be white or grey · <span className="key">Esc</span> to cancel

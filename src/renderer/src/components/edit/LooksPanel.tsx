@@ -31,6 +31,8 @@ interface Props {
   onSuggest: (theme?: string) => void
   onSave: (name: string, full: boolean) => void
   onDelete: (id: number) => void
+  /** Hovering a card previews it on the main photo (null when the pointer leaves). */
+  onPreview?: (p: { name: string; recipe: Recipe } | null) => void
   /** Strength of the applied look, 0..100 (shown while a look is applied). */
   strength?: number
   onStrength?: (v: number) => void
@@ -62,6 +64,9 @@ export function LooksPanel(p: Props) {
   const looks = [...ai, ...colour, ...bold, ...mood, ...soft, ...mono, ...mine]
   const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: c.full ? sanitize({ ...c.recipe, spots: p.recipe.spots, strokes: p.recipe.strokes }) : lookRecipe(c.recipe) }))]
   const key = JSON.stringify(renders.map((r) => [r.id, r.recipe]))
+  const renderOf = new Map(renders.map((r) => [r.id, r.recipe]))
+  // Leaving the panel (or switching tool) ends any preview.
+  useEffect(() => () => p.onPreview?.(null), []) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => {
     glRef.current?.gl.dispose()
@@ -112,7 +117,9 @@ export function LooksPanel(p: Props) {
           <button
             key={c.id}
             className={`lk-card ${on ? 'on' : ''}`}
-            onClick={() => (c.id.startsWith('tone-') ? p.onTone(TONES.find((t) => `tone-${t.id}` === c.id)!) : p.onApply(c.id, c.recipe, c.full))}
+            onPointerEnter={(e) => e.pointerType === 'mouse' && p.onPreview?.({ name: c.name, recipe: renderOf.get(c.id) ?? c.recipe })}
+            onPointerLeave={() => p.onPreview?.(null)}
+            onClick={() => (p.onPreview?.(null), c.id.startsWith('tone-') ? p.onTone(TONES.find((t) => `tone-${t.id}` === c.id)!) : p.onApply(c.id, c.recipe, c.full))}
             title={c.sub}
           >
             <span className="lk-img">

@@ -286,3 +286,5 @@
 .ed-save-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
 .ed-save-row input { height: 28px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--line-2); color: var(--text); padding: 0 8px; font: inherit; font-size: 12px; min-width: 0; }
 .ed-save-row input:focus { outline: none; border-color: var(--accent-line); }
+
+.edit-previewing { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 4; pointer-events: none; }
