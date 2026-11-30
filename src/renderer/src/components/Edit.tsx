@@ -93,6 +93,10 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [meta, setMeta] = useState<RecipeMeta | null>(null)
   const [before, setBefore] = useState(false)
   const [splitOn, setSplitOn] = useState(false)
+  /** Preview zoom: scale (1 = fit) and pan offset in stage pixels; Space held = pan with the mouse. */
+  const [zoom, setZoom] = useState({ s: 1, x: 0, y: 0 })
+  const [spaceDown, setSpaceDown] = useState(false)
+  const pan = useRef<{ x: number; y: number; zx: number; zy: number } | null>(null)
   const [split, setSplit] = useState(50)
   const [dragging, setDragging] = useState(false)
   const [beforeUrl, setBeforeUrl] = useState<string | null>(null)
@@ -218,6 +222,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setAiLooks([])
     setAiChips([])
     setShow(null)
+    setZoom({ s: 1, x: 0, y: 0 })
     setHoverLook(null)
     setPresetName(null)
     setPicking(false)
@@ -737,6 +742,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   }
 
   // ---- keyboard: \ hold to compare, Y split, Alt+1..6 tools, Ctrl+Z / Ctrl+Shift+Z, Ctrl+Shift+C / V, A assistant, Esc
+  const zoomRef = useRef({ toggle: (): void => undefined, step: (_f: number): void => undefined })
+  zoomRef.current = { toggle: () => (zoom.s > 1 ? setZoom({ s: 1, x: 0, y: 0 }) : zoomTo(2)), step: (f: number) => zoomTo(zoom.s * f) }
   const keyRef = useRef({ undo, redo, copySettings, pasteSettings, setTool, tool, picking })
   keyRef.current = { undo, redo, copySettings, pasteSettings, setTool, tool, picking }
   useEffect(() => {
@@ -760,7 +767,10 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         return stop()
       }
       if (mod || e.altKey) return
-      if (e.key === 'y' || e.key === 'Y') return (setSplitOn((v) => !v), stop())
+      if (e.key === 'y' || e.key === 'Y') return (setSplitOn((v) => !v), setZoom({ s: 1, x: 0, y: 0 }), stop())
+      if (e.key === 'z' || e.key === 'Z') return (zoomRef.current.toggle(), stop())
+      if (e.key === '=' || e.key === '+') return (zoomRef.current.step(1.5), stop())
+      if (e.key === '-' || e.key === '_') return (zoomRef.current.step(1 / 1.5), stop())
       if ((e.key === 'm' || e.key === 'M') && k.tool === 'local') return (setBrush((b) => ({ ...b, marks: b.marks === false })), stop())
       if (e.key === 'a' || e.key === 'A') return (aiBar.current?.focus(), stop())
       if (e.key === 'Escape' && k.picking) return (setPicking(false), stop())
@@ -778,6 +788,71 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       window.removeEventListener('keyup', up)
     }
   }, [])
+
+  // ---- zoom & pan
+  const MAX_ZOOM = 8
+  /** Keep the photo covering the stage: the pan can't drag an edge further in than the zoom allows. */
+  const clampZoom = (z: { s: number; x: number; y: number }): { s: number; x: number; y: number } => {
+    const r = stage.current?.getBoundingClientRect()
+    const s = Math.min(MAX_ZOOM, Math.max(1, z.s))
+    if (!r || s <= 1.001) return { s: 1, x: 0, y: 0 }
+    const mx = ((s - 1) * r.width) / 2, my = ((s - 1) * r.height) / 2
+    return { s, x: Math.max(-mx, Math.min(mx, z.x)), y: Math.max(-my, Math.min(my, z.y)) }
+  }
+  /** Zoom to `s`, keeping the point under (cx, cy) (client pixels; default the centre) where it is. */
+  const zoomTo = (s: number, cx?: number, cy?: number): void =>
+    setZoom((z) => {
+      const r = stage.current?.getBoundingClientRect()
+      if (!r) return z
+      const px = (cx ?? r.left + r.width / 2) - (r.left + r.width / 2), py = (cy ?? r.top + r.height / 2) - (r.top + r.height / 2)
+      const s2 = Math.min(MAX_ZOOM, Math.max(1, s)), k = s2 / z.s
+      return clampZoom({ s: s2, x: px - (px - z.x) * k, y: py - (py - z.y) * k })
+    })
+  // Wheel / trackpad pinch zooms toward the pointer (a native listener: React's wheel events can't stop page zoom).
+  useEffect(() => {
+    const el = stage.current
+    if (!el) return
+    const wheel = (e: WheelEvent): void => {
+      if (splitOn || !work) return
+      e.preventDefault()
+      const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015))
+      setZoom((z) => {
+        const r = el.getBoundingClientRect()
+        const px = e.clientX - (r.left + r.width / 2), py = e.clientY - (r.top + r.height / 2)
+        const s2 = Math.min(MAX_ZOOM, Math.max(1, z.s * f)), k = s2 / z.s
+        return clampZoom({ s: s2, x: px - (px - z.x) * k, y: py - (py - z.y) * k })
+      })
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [splitOn, work, hasShot])
+  // Space held: drag pans (in any tool).
+  useEffect(() => {
+    const typing = (e: KeyboardEvent): boolean => !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select')
+    const down = (e: KeyboardEvent): void => {
+      if (e.code === 'Space' && !typing(e) && !e.repeat) {
+        setSpaceDown(true)
+        e.preventDefault()
+      }
+    }
+    const up = (e: KeyboardEvent): void => {
+      if (e.code === 'Space') setSpaceDown(false)
+    }
+    const blur = (): void => setSpaceDown(false)
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', down)
+      window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', blur)
+    }
+  }, [])
+  const startPan = (e: React.PointerEvent): void => {
+    e.currentTarget.setPointerCapture(e.pointerId)
+    pan.current = { x: e.clientX, y: e.clientY, zx: zoom.x, zy: zoom.y }
+  }
 
   // ---- compare split
   const splitAt = (e: React.PointerEvent): number => {
@@ -1061,9 +1136,14 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         </div>
         <div
           ref={stage}
-          className={`edit-canvas ${work ? 'ready' : ''} ${splitOn ? 'split' : ''} ${dragging ? 'drag' : ''} ${picking ? 'picking' : ''}`}
+          className={`edit-canvas ${work ? 'ready' : ''} ${splitOn ? 'split' : ''} ${dragging ? 'drag' : ''} ${picking ? 'picking' : ''} ${zoom.s > 1 ? 'zoomed' : ''} ${spaceDown ? 'can-pan' : ''} ${pan.current ? 'panning' : ''}`}
           style={{ ['--p' as string]: `${split}%` }}
           onPointerDown={(e) => {
+            // Pan: Space+drag or middle button anywhere; a plain drag too when zoomed in (outside Local and picking).
+            if (!splitOn && (e.button === 1 || (spaceDown && e.button === 0) || (zoom.s > 1 && e.button === 0 && tool !== 'local' && !picking))) {
+              e.preventDefault()
+              return startPan(e)
+            }
             if (picking) {
               if (e.button === 0) pickWhite(e)
               return
@@ -1075,8 +1155,18 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
               setSplit(splitAt(e))
             } else if (tool !== 'local') setBefore(true)
           }}
-          onPointerMove={(e) => splitOn && dragging && setSplit(splitAt(e))}
+          onPointerMove={(e) => {
+            const p = pan.current
+            if (p) return setZoom((z) => clampZoom({ ...z, x: p.zx + e.clientX - p.x, y: p.zy + e.clientY - p.y }))
+            if (splitOn && dragging) setSplit(splitAt(e))
+          }}
           onPointerUp={(e) => {
+            if (pan.current) {
+              pan.current = null
+              e.currentTarget.releasePointerCapture?.(e.pointerId)
+              setZoom((z) => ({ ...z }))
+              return
+            }
             setBefore(false)
             if (dragging) {
               setDragging(false)
@@ -1085,8 +1175,13 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           }}
           onPointerLeave={() => setBefore(false)}
         >
-          <img className="edit-thumb" src={api.thumbUrl(shot)} alt="" aria-hidden />
-          <canvas ref={canvas} className="edit-gl" aria-label={`${shot.name}, edited preview`} />
+          <div className="edit-zoom" style={{ transform: zoom.s > 1 ? `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` : undefined }}>
+            <img className="edit-thumb" src={api.thumbUrl(shot)} alt="" aria-hidden />
+            <canvas ref={canvas} className="edit-gl" aria-label={`${shot.name}, edited preview`} />
+            {tool === 'local' && work && !before && !splitOn && (
+              <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} brush={brush} sampler={sampler} auto={!pinOutlines} zoom={zoom.s} />
+            )}
+          </div>
           {splitOn && beforeUrl && (
             <>
               <img className="edit-split-before" src={beforeUrl} alt={`${shot.name} as shot`} draggable={false} />
@@ -1131,10 +1226,16 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             </div>
           )}
           {hist && showHist && !before && !splitOn && <EditHistogram {...hist} />}
-          {tool === 'local' && work && !before && !splitOn && (
-            <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} brush={brush} sampler={sampler} auto={!pinOutlines} />
-          )}
           <div className="ed-canvas-actions" onPointerDown={(e) => e.stopPropagation()}>
+            {work && !splitOn && (
+              <span className="ed-zoom" role="group" aria-label="Zoom">
+                <button onClick={() => zoomTo(zoom.s / 1.5)} disabled={zoom.s <= 1} aria-label="Zoom out" title="Zoom out (−)">−</button>
+                <button className="ed-zoom-v" onClick={() => (zoom.s > 1 ? setZoom({ s: 1, x: 0, y: 0 }) : zoomTo(2))} title={zoom.s > 1 ? 'Fit (Z)' : 'Zoom to 200% (Z). Scroll to zoom, Space+drag to pan'}>
+                  {zoom.s > 1 ? `${Math.round(zoom.s * 100)}%` : 'Fit'}
+                </button>
+                <button onClick={() => zoomTo(zoom.s * 1.5)} disabled={zoom.s >= MAX_ZOOM} aria-label="Zoom in" title="Zoom in (+)">+</button>
+              </span>
+            )}
             {tool === 'local' && work && !splitOn && (
               <button
                 className={`badge chipx ${pinOutlines ? 'lit' : ''}`}

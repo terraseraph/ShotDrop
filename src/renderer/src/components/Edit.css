@@ -275,3 +275,18 @@
 .bk-job { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; font-size: 12px; color: var(--text-2); }
 .bk-bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--panel-3); overflow: hidden; }
 .bk-bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.3s var(--ease-out); }
+
+/* ---- zoom & pan: the photo layers scale together inside the stage ---- */
+.edit-zoom { position: relative; width: 100%; height: 100%; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; transform-origin: 50% 50%; will-change: transform; }
+.edit-zoom > * { grid-area: 1 / 1; min-width: 0; min-height: 0; }
+.edit-canvas.zoomed .edit-gl { image-rendering: auto; }
+.edit-canvas.zoomed:not(.picking) { cursor: grab; }
+.edit-canvas.can-pan, .edit-canvas.can-pan * { cursor: grab !important; }
+.edit-canvas.panning, .edit-canvas.panning * { cursor: grabbing !important; }
+.edit-canvas.can-pan .rt-overlay, .edit-canvas.panning .rt-overlay { pointer-events: none; }
+.rt-overlay .ring, .rt-overlay .feather, .rt-overlay .source, .rt-overlay .link, .rt-overlay .pin, .rt-overlay .edge, .rt-overlay .inner, .rt-overlay .stretch, .rt-overlay .size, .rt-brush { vector-effect: non-scaling-stroke; }
+.ed-zoom { display: inline-flex; align-items: center; border-radius: 999px; background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(6px); overflow: hidden; }
+.ed-zoom > button { height: 24px; min-width: 24px; padding: 0 6px; color: var(--text-2); font-size: 12px; }
+.ed-zoom > button:hover:not(:disabled) { color: #fff; }
+.ed-zoom > button:disabled { opacity: 0.35; }
+.ed-zoom-v { min-width: 46px !important; font-variant-numeric: tabular-nums; }

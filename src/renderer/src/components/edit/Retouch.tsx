@@ -269,6 +269,8 @@ interface OverlayProps {
   sampler: { sample: Sampler; w: number; h: number } | null
   /** Show outlines only while the pointer is over the photo. */
   auto?: boolean
+  /** Preview zoom (the overlay is scaled with the photo): handles are drawn this much smaller to stay the same on screen. */
+  zoom?: number
 }
 
 type Drag = { what: 'center' | 'edge' | 'inner' | 'spot' | 'source' | 'stretch' | 'size'; kind: 'local' | 'spot'; i: number }
@@ -297,10 +299,16 @@ export function RetouchOverlay(o: OverlayProps) {
   const long = Math.max(dw, dh)
   const X = (x: number): number => ox + x * dw
   const Y = (y: number): number => oy + y * dh
-  const toImg = (e: React.PointerEvent): { x: number; y: number } => {
-    const r = box.current!.getBoundingClientRect()
-    return { x: (e.clientX - r.left - ox) / dw, y: (e.clientY - r.top - oy) / dh }
+  // The overlay is CSS-scaled with the photo when zoomed: client pixels -> its own layout pixels.
+  const local = (e: React.PointerEvent): { x: number; y: number } => {
+    const r = box.current!.getBoundingClientRect(), k = r.width / (size.cw || r.width)
+    return { x: (e.clientX - r.left) / k, y: (e.clientY - r.top) / k }
   }
+  const toImg = (e: React.PointerEvent): { x: number; y: number } => {
+    const p = local(e)
+    return { x: (p.x - ox) / dw, y: (p.y - oy) / dh }
+  }
+  const hs = 1 / Math.max(1, o.zoom ?? 1)
   const brushing = o.adding === 'dodge' || o.adding === 'burn'
   const plan = (s: Spot, keepSource = false): Spot => (o.sampler && s.mode !== 'fill' ? { ...s, ...planSpot(s, o.sampler.w, o.sampler.h, o.sampler.sample, keepSource) } : s)
 
@@ -341,7 +349,7 @@ export function RetouchOverlay(o: OverlayProps) {
   }
   const move = (e: React.PointerEvent): void => {
     const { x, y } = toImg(e)
-    if (brushing) setCursor({ x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY })
+    if (brushing) setCursor(local(e))
     if (painting.current) {
       const last = painting.current[painting.current.length - 1]
       // Keep points about a quarter brush apart: smooth strokes, small recipes.
@@ -454,17 +462,17 @@ export function RetouchOverlay(o: OverlayProps) {
               {oval(1, 'hit', { what: 'center', kind: 'local', i })}
               {(l.feather ?? 50) > 0 && oval(inner, 'feather')}
               {on && (
-                <circle cx={cx - R * E * inner * ca} cy={cy - R * E * inner * sa} r={5} className="inner" onPointerDown={start({ what: 'inner', kind: 'local', i })}>
+                <circle cx={cx - R * E * inner * ca} cy={cy - R * E * inner * sa} r={(5) * hs} className="inner" onPointerDown={start({ what: 'inner', kind: 'local', i })}>
                   <title>Drag to set where the effect fades out (feather)</title>
                 </circle>
               )}
-              <circle cx={cx} cy={cy} r={on ? 7 : 5} className="pin" onPointerDown={start({ what: 'center', kind: 'local', i })} />
+              <circle cx={cx} cy={cy} r={(on ? 7 : 5) * hs} className="pin" onPointerDown={start({ what: 'center', kind: 'local', i })} />
               {on && (
                 <>
-                  <circle cx={cx + R * E * ca} cy={cy + R * E * sa} r={6} className="stretch" onPointerDown={start({ what: 'stretch', kind: 'local', i })}>
+                  <circle cx={cx + R * E * ca} cy={cy + R * E * sa} r={(6) * hs} className="stretch" onPointerDown={start({ what: 'stretch', kind: 'local', i })}>
                     <title>Drag to stretch into an oval and turn it</title>
                   </circle>
-                  <circle cx={cx - R * sa} cy={cy + R * ca} r={6} className="edge" onPointerDown={start({ what: 'edge', kind: 'local', i })}>
+                  <circle cx={cx - R * sa} cy={cy + R * ca} r={(6) * hs} className="edge" onPointerDown={start({ what: 'edge', kind: 'local', i })}>
                     <title>Drag to change the size</title>
                   </circle>
                 </>
@@ -487,10 +495,10 @@ export function RetouchOverlay(o: OverlayProps) {
               {oval(X(s.x), Y(s.y), 'ring', { what: 'spot', kind: 'spot', i })}
               {on && (
                 <>
-                  <circle cx={X(s.x) + R * E * ca} cy={Y(s.y) + R * E * sa} r={5.5} className="stretch" onPointerDown={start({ what: 'stretch', kind: 'spot', i })}>
+                  <circle cx={X(s.x) + R * E * ca} cy={Y(s.y) + R * E * sa} r={(5.5) * hs} className="stretch" onPointerDown={start({ what: 'stretch', kind: 'spot', i })}>
                     <title>Drag to stretch into an oval and turn it</title>
                   </circle>
-                  <circle cx={X(s.x) - R * sa} cy={Y(s.y) + R * ca} r={4.5} className="size" onPointerDown={start({ what: 'size', kind: 'spot', i })}>
+                  <circle cx={X(s.x) - R * sa} cy={Y(s.y) + R * ca} r={(4.5) * hs} className="size" onPointerDown={start({ what: 'size', kind: 'spot', i })}>
                     <title>Drag to change the width</title>
                   </circle>
                 </>
