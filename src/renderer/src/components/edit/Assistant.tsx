@@ -222,7 +222,11 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 6 }}
             transition={{ duration: 0.14 }}
-            onPointerDown={(e) => e.preventDefault()} // keep the input focused while clicking in here
+            // Keep the ask box focused while clicking chips here, but let dropdowns and text fields take the press
+            // (cancelling it stopped the Model dropdown from opening).
+            onPointerDown={(e) => {
+              if (!(e.target as HTMLElement).closest('select, input, textarea')) e.preventDefault()
+            }}
           >
             {pop === 'suggest' && (
               <>
