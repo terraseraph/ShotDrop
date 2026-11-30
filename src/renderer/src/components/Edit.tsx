@@ -1,0 +1,548 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import type { Shot } from '@shared/types'
+import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, prepare, sanitize, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
+import { api, desktop, type AiState } from '../api'
+import { GradeGL, parseWorking, type Working } from '../grade/gl'
+import { Icon } from './Icon'
+import './Edit.css'
+
+interface Props {
+  shot: Shot | null
+  toast: (text: string, tone?: 'error' | 'info') => void
+  onEdited: (id: number, edited: boolean) => void
+}
+
+const LOOK_KEY = 'shotdrop.edit.look'
+const MODEL_KEY = 'shotdrop.edit.model'
+const CONSENT_KEY = 'shotdrop.edit.aiConsent'
+const OPEN_KEY = 'shotdrop.edit.sections'
+const NO_EDIT: Recipe = {}
+const DEFAULT_LOOK = 'Boudoir: warm, flattering skin tones, soft contrast, gentle highlights.'
+
+const store = {
+  get: (k: string, d: string): string => {
+    try {
+      return localStorage.getItem(k) ?? d
+    } catch {
+      return d
+    }
+  },
+  set: (k: string, v: string): void => {
+    try {
+      localStorage.setItem(k, v)
+    } catch {
+      /* not remembered */
+    }
+  }
+}
+
+type Section = 'light' | 'colour' | 'mixer' | 'grade'
+
+/** Edit mode: live GPU grade of a linear working image, with auto / AI grades and full-size export. */
+export function Edit({ shot, toast, onEdited }: Props) {
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const glRef = useRef<GradeGL | null>(null)
+  const [work, setWork] = useState<Working | null>(null)
+  const [loading, setLoading] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [recipe, setRecipe] = useState<Recipe>({})
+  const [meta, setMeta] = useState<RecipeMeta | null>(null)
+  const [before, setBefore] = useState(false)
+  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | null>(null)
+  const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
+  const [ai, setAi] = useState<AiState | null>(null)
+  const [model, setModel] = useState(() => store.get(MODEL_KEY, ''))
+  const [look, setLook] = useState(() => store.get(LOOK_KEY, DEFAULT_LOOK))
+  const [consent, setConsent] = useState<null | { provider: string; resolve: (ok: boolean) => void }>(null)
+  const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg')
+  const [open, setOpen] = useState<Record<Section, boolean>>(() => {
+    try {
+      return { light: true, colour: true, mixer: false, grade: false, ...JSON.parse(store.get(OPEN_KEY, '{}')) }
+    } catch {
+      return { light: true, colour: true, mixer: false, grade: false }
+    }
+  })
+  const shotId = shot?.id ?? null
+  const idRef = useRef(shotId)
+  idRef.current = shotId
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+
+  // GL context lives as long as the view.
+  useEffect(() => {
+    if (!canvas.current) return
+    try {
+      glRef.current = new GradeGL(canvas.current)
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+    return () => {
+      glRef.current?.dispose()
+      glRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    api.aiState().then(setAi).catch(() => undefined)
+  }, [])
+
+  // Load the working image and the saved recipe for each shot.
+  useEffect(() => {
+    clearTimeout(saveTimer.current)
+    setWork(null)
+    setErr(null)
+    setHist(null)
+    setRecipe({})
+    setMeta(null)
+    if (shotId === null) return
+    const ctl = new AbortController()
+    const raw = !!shot?.files.some((f) => f.kind === 'raw')
+    setLoading(raw ? 'Developing RAW…' : 'Loading…')
+    Promise.all([api.working(shotId, ctl.signal).then(parseWorking), api.grade(shotId)])
+      .then(([w, g]) => {
+        if (ctl.signal.aborted) return
+        setRecipe(g.recipe)
+        setMeta(g.meta)
+        glRef.current?.setImage(w)
+        setWork(w)
+      })
+      .catch((e) => !ctl.signal.aborted && setErr((e as Error).message))
+      .finally(() => !ctl.signal.aborted && setLoading(null))
+    return () => ctl.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shotId])
+
+  const base = work?.raw ? BASE_RAW : BASE_JPEG
+  const shown = before ? NO_EDIT : recipe
+  const prepared = useMemo(() => prepare(shown, base), [shown, base])
+
+  // Draw on every change; the histogram follows a frame later so slider drags stay smooth.
+  useEffect(() => {
+    if (!work || !glRef.current) return
+    glRef.current.draw(prepared)
+    const t = setTimeout(() => glRef.current && setHist(glRef.current.histogram()), 120)
+    return () => clearTimeout(t)
+  }, [prepared, work])
+
+  const persist = useCallback(
+    (rc: Recipe) => {
+      if (shotId === null) return
+      clearTimeout(saveTimer.current)
+      const id = shotId
+      saveTimer.current = setTimeout(() => {
+        api
+          .saveGrade(id, rc)
+          .then((g) => {
+            if (idRef.current === id) setMeta(g.meta)
+            onEdited(id, !!g.meta)
+          })
+          .catch((e) => toast(`Couldn't save the edit: ${(e as Error).message}`, 'error'))
+      }, 350)
+    },
+    [shotId, onEdited, toast]
+  )
+
+  const update = useCallback(
+    (fn: (r: Recipe) => Recipe) => {
+      setRecipe((r) => {
+        const n = sanitize({ ...fn(r), reason: undefined })
+        persist(n)
+        return n
+      })
+    },
+    [persist]
+  )
+  const setNum = (k: keyof Recipe, v: number): void => update((r) => ({ ...r, [k]: v }))
+  const setHsl = (b: HslBand, ch: 'h' | 's' | 'l', v: number): void => update((r) => ({ ...r, hsl: { ...r.hsl, [b]: { ...r.hsl?.[b], [ch]: v } } }))
+  const setWheel = (w: 'shadows' | 'midtones' | 'highlights', p: Partial<Wheel>): void =>
+    update((r) => ({ ...r, grade: { ...r.grade, [w]: { hue: 30, sat: 0, ...r.grade?.[w], ...p } } }))
+
+  // Hold \ to see the photo as shot.
+  useEffect(() => {
+    const down = (e: KeyboardEvent): void => {
+      if (e.key === '\\' && !(e.target as HTMLElement).closest('input, textarea, select')) setBefore(true)
+    }
+    const up = (e: KeyboardEvent): void => {
+      if (e.key === '\\') setBefore(false)
+    }
+    window.addEventListener('keydown', down)
+    window.addEventListener('keyup', up)
+    return () => {
+      window.removeEventListener('keydown', down)
+      window.removeEventListener('keyup', up)
+    }
+  }, [])
+
+  const askConsent = (provider: string): Promise<boolean> => {
+    const ok = store.get(CONSENT_KEY, '').split(',').includes(provider)
+    if (ok) return Promise.resolve(true)
+    return new Promise((resolve) => setConsent({ provider, resolve }))
+  }
+
+  const runAi = async (): Promise<void> => {
+    if (shotId === null || !ai) return
+    const m = ai.models.find((x) => x.id === model) ?? ai.models[0]
+    if (!m) return
+    if (!(await askConsent(m.provider))) return
+    const id = shotId
+    setBusy('ai')
+    try {
+      const g = await api.aiGrade(id, { model: m.id, look })
+      if (idRef.current !== id) return
+      clearTimeout(saveTimer.current)
+      setRecipe(g.recipe)
+      setMeta(g.meta)
+      onEdited(id, true)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const runAuto = async (): Promise<void> => {
+    if (shotId === null) return
+    const id = shotId
+    setBusy('auto')
+    try {
+      const g = await api.autoGrade(id)
+      if (idRef.current !== id) return
+      clearTimeout(saveTimer.current)
+      setRecipe(g.recipe)
+      setMeta(g.meta)
+      onEdited(id, true)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const reset = (): void => {
+    setRecipe({})
+    persist({})
+  }
+
+  const runExport = async (): Promise<void> => {
+    if (shotId === null) return
+    setBusy('export')
+    clearTimeout(saveTimer.current)
+    try {
+      await api.saveGrade(shotId, recipe)
+      const r = await api.exportGrade(shotId, { format, quality: 90 })
+      toast(`Exported ${r.path.split(/[\\/]/).pop()}`, 'info')
+      if (desktop) void desktop.reveal(r.path)
+    } catch (e) {
+      toast(`Export failed: ${(e as Error).message}`, 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const toggle = (s: Section): void =>
+    setOpen((o) => {
+      const n = { ...o, [s]: !o[s] }
+      store.set(OPEN_KEY, JSON.stringify(n))
+      return n
+    })
+
+  const edited = Object.keys(recipe).some((k) => k !== 'reason')
+  const by = meta?.by === 'ai' ? `AI · ${meta.model?.split('/').pop()}` : meta?.by === 'auto' ? 'Auto' : meta ? 'Edited' : null
+
+  if (!shot) return <div className="edit-row"><div className="edit-stage" /></div>
+
+  return (
+    <div className="edit-row">
+      <div className="edit-stage">
+        <div className={`edit-canvas ${work ? 'ready' : ''}`} onPointerDown={() => setBefore(true)} onPointerUp={() => setBefore(false)} onPointerLeave={() => setBefore(false)}>
+          <img className="edit-thumb" src={api.thumbUrl(shot)} alt="" aria-hidden />
+          <canvas ref={canvas} className="edit-gl" aria-label={`${shot.name}, edited preview`} />
+          <AnimatePresence>
+            {(loading || err) && (
+              <motion.div className={`edit-status ${err ? 'bad' : ''}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+                {err ? <><Icon name="alert" size={14} /> {err}</> : <><span className="spin" /> {loading}</>}
+              </motion.div>
+            )}
+          </AnimatePresence>
+          {before && work && <span className="badge chipx edit-before">Before</span>}
+          {hist && !before && <EditHistogram {...hist} />}
+          <div className="edit-hint">Hold <span className="key">\</span> or press the photo to compare</div>
+        </div>
+      </div>
+
+      <aside className="edit-panel">
+        <header className="ep-head">
+          <div>
+            <div className="ep-name">{shot.name}</div>
+            <div className="ep-sub">
+              <span className="badge chipx">{work ? (work.raw ? 'RAW' : 'JPEG') : '…'}</span>
+              {by && <span className={`ep-by ${meta?.by}`}>{by}</span>}
+            </div>
+          </div>
+          <button className="tb" onClick={reset} disabled={!edited} title="Reset all sliders">
+            <Icon name="refresh" size={14} /> Reset
+          </button>
+        </header>
+
+        <AiCard
+          ai={ai}
+          model={model}
+          onModel={(m) => {
+            setModel(m)
+            store.set(MODEL_KEY, m)
+          }}
+          look={look}
+          onLook={(l) => {
+            setLook(l)
+            store.set(LOOK_KEY, l)
+          }}
+          busy={busy}
+          ready={!!work}
+          onAi={() => void runAi()}
+          onAuto={() => void runAuto()}
+          onKeys={setAi}
+          reason={recipe.reason && (meta?.by === 'ai' || meta?.by === 'auto') ? recipe.reason : null}
+          toast={toast}
+        />
+
+        <div className="ep-scroll">
+          <Group title="Light" open={open.light} onToggle={() => toggle('light')}>
+            <Slider label="Exposure" value={recipe.exposure ?? 0} min={-4} max={4} step={0.05} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`} onChange={(v) => setNum('exposure', v)} />
+            <Slider label="Contrast" value={recipe.contrast ?? 0} onChange={(v) => setNum('contrast', v)} />
+            <Slider label="Highlights" value={recipe.highlights ?? 0} onChange={(v) => setNum('highlights', v)} />
+            <Slider label="Shadows" value={recipe.shadows ?? 0} onChange={(v) => setNum('shadows', v)} />
+            <Slider label="Whites" value={recipe.whites ?? 0} onChange={(v) => setNum('whites', v)} />
+            <Slider label="Blacks" value={recipe.blacks ?? 0} onChange={(v) => setNum('blacks', v)} />
+          </Group>
+          <Group title="Colour" open={open.colour} onToggle={() => toggle('colour')}>
+            <Slider label="Temp" value={recipe.temp ?? 0} track="linear-gradient(90deg,#4a7fd4,#d8d8d8,#e3b23c)" onChange={(v) => setNum('temp', v)} />
+            <Slider label="Tint" value={recipe.tint ?? 0} track="linear-gradient(90deg,#4caf6a,#d8d8d8,#c255c9)" onChange={(v) => setNum('tint', v)} />
+            <Slider label="Vibrance" value={recipe.vibrance ?? 0} onChange={(v) => setNum('vibrance', v)} />
+            <Slider label="Saturation" value={recipe.saturation ?? 0} onChange={(v) => setNum('saturation', v)} />
+          </Group>
+          <Group title="Colour mixer" open={open.mixer} onToggle={() => toggle('mixer')}>
+            <Mixer recipe={recipe} onChange={setHsl} />
+          </Group>
+          <Group title="Colour grade" open={open.grade} onToggle={() => toggle('grade')}>
+            {(['shadows', 'midtones', 'highlights'] as const).map((w) => (
+              <WheelRow key={w} label={w[0].toUpperCase() + w.slice(1)} wheel={recipe.grade?.[w]} onChange={(p) => setWheel(w, p)} />
+            ))}
+            <Slider label="Balance" value={recipe.grade?.balance ?? 0} onChange={(v) => update((r) => ({ ...r, grade: { ...r.grade, balance: v } }))} />
+          </Group>
+        </div>
+
+        <footer className="ep-foot">
+          <div className="seg" role="radiogroup" aria-label="Export format">
+            <button role="radio" aria-checked={format === 'jpeg'} className={format === 'jpeg' ? 'on' : ''} onClick={() => setFormat('jpeg')}>JPEG</button>
+            <button role="radio" aria-checked={format === 'tiff'} className={format === 'tiff' ? 'on' : ''} onClick={() => setFormat('tiff')} title="16-bit TIFF, for further editing">TIFF 16</button>
+          </div>
+          <button className="tb primary ep-export" disabled={!work || busy === 'export'} onClick={() => void runExport()}>
+            {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : <>Export {format === 'jpeg' ? 'JPEG' : 'TIFF'}</>}
+          </button>
+        </footer>
+      </aside>
+
+      <AnimatePresence>
+        {consent && (
+          <motion.div className="sheet-backdrop scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => { consent.resolve(false); setConsent(null) }}>
+            <motion.div className="ep-consent" role="dialog" aria-label="Send preview to AI" onClick={(e) => e.stopPropagation()} initial={{ opacity: 0, y: 12, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 8 }}>
+              <h3>Send this photo to {consent.provider === 'anthropic' ? 'Anthropic' : 'Nous'}?</h3>
+              <p>AI grade sends a 1024px preview of this photo, its histogram and camera settings to the model. The original stays on this computer.</p>
+              <div className="ep-consent-actions">
+                <button className="tb" onClick={() => { consent.resolve(false); setConsent(null) }}>Cancel</button>
+                <button className="tb" onClick={() => { consent.resolve(true); setConsent(null) }}>Send once</button>
+                <button
+                  className="tb primary"
+                  onClick={() => {
+                    const list = store.get(CONSENT_KEY, '').split(',').filter(Boolean)
+                    store.set(CONSENT_KEY, [...new Set([...list, consent.provider])].join(','))
+                    consent.resolve(true)
+                    setConsent(null)
+                  }}
+                >
+                  Always allow
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+function AiCard(p: {
+  ai: AiState | null
+  model: string
+  onModel: (m: string) => void
+  look: string
+  onLook: (l: string) => void
+  busy: 'ai' | 'auto' | 'export' | null
+  ready: boolean
+  onAi: () => void
+  onAuto: () => void
+  onKeys: (s: AiState) => void
+  reason: string | null
+  toast: (t: string, tone?: 'error' | 'info') => void
+}) {
+  const [setup, setSetup] = useState(false)
+  const [provider, setProvider] = useState<'anthropic' | 'nous'>('anthropic')
+  const [key, setKey] = useState('')
+  const [lookOpen, setLookOpen] = useState(false)
+  const models = p.ai?.models ?? []
+  const none = p.ai !== null && models.length === 0
+  const save = async (): Promise<void> => {
+    try {
+      p.onKeys(await api.setAiKey(provider, key))
+      setKey('')
+      setSetup(false)
+      p.toast('Key saved on this computer', 'info')
+    } catch (e) {
+      p.toast((e as Error).message, 'error')
+    }
+  }
+  return (
+    <section className="ep-ai">
+      <div className="ep-ai-row">
+        <button className="tb primary ep-ai-go" disabled={!p.ready || !!p.busy || none} onClick={p.onAi} title={none ? 'Add an API key first' : 'Let AI grade this photo'}>
+          {p.busy === 'ai' ? <><span className="spin dark" /> Grading…</> : <><Sparkle /> AI grade</>}
+        </button>
+        <button className="tb ep-auto" disabled={!p.ready || !!p.busy} onClick={p.onAuto} title="Quick algorithmic fix: colour cast and exposure">
+          {p.busy === 'auto' ? <span className="spin" /> : 'Auto'}
+        </button>
+      </div>
+      {!none && models.length > 0 && (
+        <div className="ep-ai-opts">
+          <select value={models.some((m) => m.id === p.model) ? p.model : models[0].id} onChange={(e) => p.onModel(e.target.value)} aria-label="AI model">
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>{m.label}</option>
+            ))}
+          </select>
+          <button className={`tb ${lookOpen ? 'on' : ''}`} onClick={() => setLookOpen((o) => !o)} aria-expanded={lookOpen}>Look</button>
+          <button className="tb" onClick={() => setSetup((s) => !s)} title="API keys"><Icon name="settings" size={14} /></button>
+        </div>
+      )}
+      <AnimatePresence initial={false}>
+        {lookOpen && (
+          <motion.div className="ep-look" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
+            <textarea value={p.look} onChange={(e) => p.onLook(e.target.value)} rows={3} maxLength={600} aria-label="Target look for AI grade" />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {(none || setup) && (
+        <div className="ep-keys">
+          {none && <p>Add an Anthropic or Nous key to grade with AI. It's stored on this computer only.</p>}
+          <div className="ep-keys-row">
+            <select value={provider} onChange={(e) => setProvider(e.target.value as 'anthropic' | 'nous')} aria-label="Provider">
+              <option value="anthropic">Anthropic{p.ai?.providers.anthropic.configured ? ' ✓' : ''}</option>
+              <option value="nous">Nous{p.ai?.providers.nous.configured ? ' ✓' : ''}</option>
+            </select>
+            <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="API key" autoComplete="off" aria-label="API key" />
+            <button className="tb" disabled={!key.trim()} onClick={() => void save()}>Save</button>
+          </div>
+        </div>
+      )}
+      <AnimatePresence>
+        {p.reason && (
+          <motion.p className="ep-reason" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            {p.reason}
+          </motion.p>
+        )}
+      </AnimatePresence>
+    </section>
+  )
+}
+
+function Sparkle() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
+      <path d="M8 1.5l1.6 4.1 4.1 1.6-4.1 1.6L8 12.9 6.4 8.8 2.3 7.2l4.1-1.6L8 1.5zM13 11l.6 1.4 1.4.6-1.4.6L13 15l-.6-1.4-1.4-.6 1.4-.6L13 11z" fill="currentColor" />
+    </svg>
+  )
+}
+
+function Group({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+  return (
+    <section className={`ep-group ${open ? 'open' : ''}`}>
+      <button className="ep-group-h" onClick={onToggle} aria-expanded={open}>
+        <span>{title}</span>
+        <Icon name="chevron" size={14} />
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div className="ep-group-b" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.18 }}>
+            <div className="ep-group-in">{children}</div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </section>
+  )
+}
+
+function Slider({ label, value, min = -100, max = 100, step = 1, fmt, track, onChange }: { label: string; value: number; min?: number; max?: number; step?: number; fmt?: (v: number) => string; track?: string; onChange: (v: number) => void }) {
+  const pct = ((value - min) / (max - min)) * 100
+  const zero = ((0 - min) / (max - min)) * 100
+  const fill = track ? undefined : `linear-gradient(90deg, transparent ${Math.min(pct, zero)}%, var(--accent) ${Math.min(pct, zero)}%, var(--accent) ${Math.max(pct, zero)}%, transparent ${Math.max(pct, zero)}%)`
+  return (
+    <label className={`ep-slider ${value !== 0 ? 'changed' : ''}`} onDoubleClick={() => onChange(0)} title="Double-click to reset">
+      <span className="ep-sl-label">{label}</span>
+      <span className="ep-sl-val">{fmt ? fmt(value) : value > 0 ? `+${Math.round(value)}` : Math.round(value)}</span>
+      <span className="ep-sl-track" style={{ background: track ?? 'var(--panel-3)' }}>
+        {fill && <span className="ep-sl-fill" style={{ background: fill }} />}
+        <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={label} />
+      </span>
+    </label>
+  )
+}
+
+const BAND_LABEL: Record<HslBand, string> = { red: 'Red', orange: 'Orange', yellow: 'Yellow', green: 'Green', aqua: 'Aqua', blue: 'Blue', purple: 'Purple', magenta: 'Magenta' }
+const hue = (h: number, s = 70, l = 50): string => `hsl(${((h % 360) + 360) % 360} ${s}% ${l}%)`
+
+function Mixer({ recipe, onChange }: { recipe: Recipe; onChange: (b: HslBand, ch: 'h' | 's' | 'l', v: number) => void }) {
+  const [ch, setCh] = useState<'h' | 's' | 'l'>('s')
+  return (
+    <>
+      <div className="seg ep-mixer-tabs" role="tablist">
+        {(['h', 's', 'l'] as const).map((c) => (
+          <button key={c} role="tab" aria-selected={ch === c} className={ch === c ? 'on' : ''} onClick={() => setCh(c)}>
+            {c === 'h' ? 'Hue' : c === 's' ? 'Saturation' : 'Luminance'}
+          </button>
+        ))}
+      </div>
+      {HSL_BANDS.map((b) => {
+        const c = HSL_CENTERS[b]
+        const track =
+          ch === 'h' ? `linear-gradient(90deg, ${hue(c - 30)}, ${hue(c)}, ${hue(c + 30)})` : ch === 's' ? `linear-gradient(90deg, ${hue(c, 0)}, ${hue(c, 90)})` : `linear-gradient(90deg, ${hue(c, 60, 15)}, ${hue(c, 60, 50)}, ${hue(c, 60, 85)})`
+        return <Slider key={b} label={BAND_LABEL[b]} value={recipe.hsl?.[b]?.[ch] ?? 0} track={track} onChange={(v) => onChange(b, ch, v)} />
+      })}
+    </>
+  )
+}
+
+function WheelRow({ label, wheel, onChange }: { label: string; wheel: Wheel | undefined; onChange: (p: Partial<Wheel>) => void }) {
+  const h = wheel?.hue ?? 30, s = wheel?.sat ?? 0
+  return (
+    <div className="ep-wheel">
+      <div className="ep-wheel-h">
+        <span className="ep-swatch" style={{ background: s ? hue(h, Math.max(20, s), 55) : 'var(--panel-3)' }} />
+        <span>{label}</span>
+      </div>
+      <Slider label="Hue" value={h} min={0} max={360} track="linear-gradient(90deg,hsl(0 70% 50%),hsl(60 70% 50%),hsl(120 70% 50%),hsl(180 70% 50%),hsl(240 70% 50%),hsl(300 70% 50%),hsl(360 70% 50%))" fmt={(v) => `${Math.round(v)}°`} onChange={(v) => onChange({ hue: v })} />
+      <Slider label="Amount" value={s} min={0} max={100} onChange={(v) => onChange({ sat: v })} />
+    </div>
+  )
+}
+
+function EditHistogram({ bins, clipped }: { bins: number[]; clipped: number }) {
+  const n = bins.length - 1 || 1
+  const d = `M0 48 ${bins.map((v, i) => `L${((i / n) * 148).toFixed(1)} ${(48 - (v / 100) * 46).toFixed(1)}`).join(' ')} L148 48Z`
+  return (
+    <div className="hist edit-hist">
+      <svg viewBox="0 0 148 48" width="148" height="48" role="img" aria-label="Histogram of the edit">
+        <path d={d} fill="rgba(255,255,255,.55)" />
+        {clipped > 0.05 && <rect x="143" y="0" width="5" height="48" fill="rgba(229,72,77,.8)" />}
+      </svg>
+      <span className="hist-clip" style={{ color: clipped > 1 ? '#f2a5a8' : 'var(--faint)' }}>CLIP {clipped < 10 ? clipped.toFixed(1) : Math.round(clipped)}%</span>
+    </div>
+  )
+}

@@ -1,0 +1,20 @@
+[package]
+name = "shotdrop-raw"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "ShotDrop's RAW helper: unpacks NEFs LibRaw can't (Nikon High Efficiency / HE*) into a plain uncompressed DNG that dcraw_emu develops"
+publish = false
+
+[dependencies]
+# RAWmakase's pure-Rust RAW decoders (MIT), pinned: its Nikon HE/HE* (JPEG XS / TicoRAW) codec is bit-exact with
+# Adobe DNG Converter on raw.pixls.us samples. Bump the rev deliberately and re-run the validation in docs/grade-spike.md.
+rawmakase-raw = { git = "https://github.com/pch/rawmakase", rev = "6fe5edc95e5e57f0846f3a321b6d77ae0cae316f" }
+rawmakase-cancel = { git = "https://github.com/pch/rawmakase", rev = "6fe5edc95e5e57f0846f3a321b6d77ae0cae316f" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

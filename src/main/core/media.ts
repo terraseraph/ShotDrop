@@ -281,10 +281,10 @@ export class Previewer {
       const hit = this.cached(shotId, 'raw')
       if (hit) return hit
       const t = Date.now()
-      const tiff = await decodeRaw(rawPath)
+      const { tiff, via } = await decodeRaw(rawPath)
       const dest = this.fullPath(shotId, 'raw')
       const info = await sharp(tiff).jpeg({ quality: 92 }).toFile(dest) // dcraw_emu already applies EXIF orientation
-      return this.remember(shotId, { key: 'raw', label: 'RAW decode', width: info.width, height: info.height, ready: true, detail: `LibRaw, ${((Date.now() - t) / 1000).toFixed(1)}s`, bytes: info.size })
+      return this.remember(shotId, { key: 'raw', label: 'RAW decode', width: info.width, height: info.height, ready: true, detail: `${via}, ${((Date.now() - t) / 1000).toFixed(1)}s`, bytes: info.size })
     })
   }
 
@@ -318,12 +318,62 @@ export function rawDecoderPath(): string | null {
   return process.platform === 'win32' ? null : DCRAW_NAME
 }
 
-/** dcraw_emu -w (camera white balance) -T (TIFF) to stdout. Returns the 8-bit sRGB TIFF. */
-function decodeRaw(rawPath: string): Promise<Buffer> {
+const HELPER_NAME = 'shotdrop-raw'
+
+/** native/shotdrop-raw (RAWmakase's decoders): unpacks RAWs LibRaw can't read into a plain DNG. See docs/raw.md. */
+export function rawHelperPath(): string | null {
+  return bundledBin(HELPER_NAME)
+}
+
+/** Nikon High Efficiency / High Efficiency★ NEFs (Z 8, Z 9, Z f, Z6III, Z5II, Z50II…): LibRaw 0.22 "decodes" them as
+ *  noise and exits 0, so they have to be recognised up front rather than by a failed decode. */
+async function isNikonHighEfficiency(rawPath: string): Promise<boolean> {
+  const ext = extname(rawPath).toLowerCase()
+  if (ext !== '.nef' && ext !== '.nrw') return false
+  const tags = (await exiftool.read(rawPath).catch(() => null)) as (Tags & { NEFCompression?: string }) | null
+  return /high efficiency/i.test(String(tags?.NEFCompression ?? ''))
+}
+
+/** Runs `fn` on a file LibRaw can read: the RAW itself, or for an HE NEF a temp DNG made by shotdrop-raw. */
+async function withLibrawInput<T>(rawPath: string, fn: (input: string, via: string) => Promise<T>): Promise<T> {
+  if (!(await isNikonHighEfficiency(rawPath))) return fn(rawPath, 'LibRaw')
+  const helper = rawHelperPath()
+  if (!helper) throw new Error('This NEF uses Nikon High Efficiency compression, which needs the shotdrop-raw helper. Run `npm run build-raw-helper` in a dev checkout.')
+  const dng = join(tmpdir(), `shotdrop-${randomUUID()}.dng`)
+  try {
+    await execFileP(helper, ['dng', rawPath, dng], { timeout: 120_000, windowsHide: true }).catch((e: { stderr?: string; message: string }) => {
+      throw new Error(`High Efficiency NEF decode failed: ${(e.stderr || e.message).trim().slice(0, 200)}`)
+    })
+    return await fn(dng, 'RAWmakase + LibRaw')
+  } finally {
+    rmQuiet(dng)
+  }
+}
+
+/** Decodes a RAW to an 8-bit sRGB TIFF (camera white balance). HE NEFs go NEF -> shotdrop-raw -> temp DNG -> dcraw_emu. */
+function decodeRaw(rawPath: string): Promise<{ tiff: Buffer; via: string }> {
+  return withLibrawInput(rawPath, async (input, via) => ({ tiff: await dcrawRun(input, ['-w', '-T']), via }))
+}
+
+/** A linear 16-bit decode for Edit mode: sRGB primaries, camera WB, no gamma or auto-brighten, EXIF orientation applied.
+ *  `half` = LibRaw's half-size mode (fast, for the working preview). Samples are big-endian u16 RGB, `offset` bytes in. */
+export interface LinearRaw { width: number; height: number; data: Buffer; offset: number }
+export function decodeRawLinear(rawPath: string, half: boolean): Promise<LinearRaw> {
+  // PPM, not TIFF: sharp turns a 16-bit TIFF into 8-bit sRGB when it reads it, which loses the linear data.
+  return withLibrawInput(rawPath, async (input) => {
+    const ppm = await dcrawRun(input, ['-4', '-o', '1', '-w', ...(half ? ['-h'] : [])])
+    const head = /^P6\s+(\d+)\s+(\d+)\s+(\d+)\s/.exec(ppm.subarray(0, 64).toString('latin1'))
+    if (!head || head[3] !== '65535') throw new Error('Unexpected output from the RAW decoder')
+    return { width: Number(head[1]), height: Number(head[2]), data: ppm, offset: head[0].length }
+  })
+}
+
+/** dcraw_emu `args` with output to stdout (always `-Z -`). Returns the bytes it wrote. */
+function dcrawRun(rawPath: string, args: string[]): Promise<Buffer> {
   const bin = rawDecoderPath()
   if (!bin) return Promise.reject(new Error('RAW decoder (dcraw_emu) is not installed. Run `npm run fetch-binaries`.'))
   return new Promise((resolve, reject) => {
-    const p = spawn(bin, ['-w', '-T', '-Z', '-', rawPath], { windowsHide: true })
+    const p = spawn(bin, [...args, '-Z', '-', rawPath], { windowsHide: true })
     const out: Buffer[] = []
     let err = ''
     p.stdout.on('data', (c: Buffer) => out.push(c))

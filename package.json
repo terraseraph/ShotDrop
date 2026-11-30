@@ -11,7 +11,8 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit",
     "fetch-binaries": "node scripts/fetch-binaries.mjs",
-    "dist:portable": "node scripts/fetch-binaries.mjs && electron-vite build && electron-builder --win --x64 --publish never"
+    "build-raw-helper": "node scripts/build-raw-helper.mjs",
+    "dist:portable": "node scripts/fetch-binaries.mjs && node scripts/build-raw-helper.mjs && electron-vite build && electron-builder --win --x64 --publish never"
   },
   "allowScripts": {
     "better-sqlite3": false

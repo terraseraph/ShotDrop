@@ -81,6 +81,28 @@ exists the Develop button is disabled.
 This build needs no Visual C++ redistributable (only the Universal CRT built into Windows 10+), so Develop works on a
 clean PC. Tested: NEF 2.1 s, ARW 1.1 s, RAF 3.1 s to full-resolution TIFF. About 5.8 MB added to the package.
 
+## Nikon High Efficiency NEFs
+
+Nikon's High Efficiency and High Efficiency★ NEFs (Z 8, Z 9, Z f, Z6III, Z5II, Z50II…) are a JPEG XS (TicoRAW)
+codestream. LibRaw 0.22 can't read it: `dcraw_emu` prints `data corrupted`, still **exits 0** and outputs noise. So a
+failed decode can't be used to detect them.
+
+`develop()` checks first: for a `.nef`/`.nrw` whose EXIF `NEFCompression` says "High Efficiency", it runs
+`shotdrop-raw dng <nef> <temp.dng>`. That's our Rust helper in `native/shotdrop-raw`, built on
+[RAWmakase](https://github.com/pch/rawmakase)'s MIT-licensed pure-Rust decoders. It writes a plain uncompressed CFA
+DNG (active area, black/white levels, as-shot neutral, Adobe's D65 colour matrix, orientation). `dcraw_emu` then
+develops that DNG exactly as it would any other RAW, and the temp DNG is deleted. The source pill reads "RAWmakase +
+LibRaw". Other RAWs are unchanged.
+
+Measured on a Z50II (HE★, 5600×3728): about 0.2 s for the DNG, 0.9–1.5 s for the whole develop. All 437 NEFs of two
+real sessions convert with no failures (see `docs/grade-spike.md`).
+
+`npm run build-raw-helper` builds it with cargo and copies `shotdrop-raw.exe` (3.7 MB, no DLLs) and
+`LICENSE-rawmakase.txt` into `resources/bin/win-x64`. `dist:portable` runs it, so a release build needs a Rust
+toolchain (`rustup`, the `x86_64-pc-windows-gnu` host needs no Visual Studio). Without the helper, Develop on an HE
+NEF fails with a message saying so; the embedded preview still works. Still to do: ship the Rust dependencies'
+licence notices (MIT/Apache-2.0) alongside it.
+
 ## Not done
 
 - A "half-size fast develop" (`dcraw_emu -h`) for the slow Fuji decode, or an AMaZE/DCB quality switch.

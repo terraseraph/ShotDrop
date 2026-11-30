@@ -34,6 +34,7 @@ import type { Burst } from './components/Loupe'
 import { ActionBar } from './components/ActionBar'
 import { ViewOnPhone } from './components/ViewOnPhone'
 import { LiveView } from './components/LiveView'
+import { Edit } from './components/Edit'
 
 /** Phone layout: remote browsers at phone widths. The desktop window never switches. */
 function useMobile(): boolean {
@@ -123,6 +124,7 @@ export default function App() {
   }, [view])
 
   const lib = useLibrary(onArrival)
+  const onEdited = useCallback((_id: number, _edited: boolean) => undefined, [])
   // Open on the newest session, like a day's shoot, rather than the whole library.
   const sessionInit = useRef(false)
   useEffect(() => {
@@ -184,7 +186,7 @@ export default function App() {
       const k = /^Digit\d$/.test(e.code) ? e.code.slice(5) : e.key
       const id = selected?.id
       // The Compare view handles its own culling keys (1-4 pick a pane, Shift+digit rates, P, Esc); we only keep view switching there.
-      if (view === 'compare' && !['l', 'L', 'g', 'G', 'c', 'e', 'E', 'i', '?'].includes(k)) return
+      if (view === 'compare' && !['l', 'L', 'g', 'G', 'c', 'e', 'E', 'i', '?', 'd', 'D'].includes(k)) return
       let shiftAdvance = true
       try {
         shiftAdvance = localStorage.getItem('shotdrop.pref.shiftAdvance') !== '0'
@@ -216,7 +218,9 @@ export default function App() {
       else if (k === 'l' || k === 'L') setView('loupe')
       else if (k === 'f' || k === 'F') setFollow((f) => !f)
       else if (k === 'g' || k === 'G') setView('grid')
+      else if ((k === 'd' || k === 'D') && !isRemote && !mobile) setView('edit')
       else if (k === 'e' || k === 'E' || (k === 'Enter' && view === 'grid')) setView('loupe')
+      else if (k === 'Escape' && view === 'edit') setView('loupe')
       else if (k === 'Escape' && view === 'loupe') setView('grid')
       else if (k === 'Escape' && view === 'grid' && compareIds.length) setCompareIds([])
       else if (k === 'i' || k === 'I') setInfoOpen((o) => !o)
@@ -227,7 +231,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selected, visible, view, move, lib, settingsOpen, syncOpen, compareIds.length, deleting, ratingSystem])
+  }, [selected, visible, view, move, lib, settingsOpen, syncOpen, compareIds.length, deleting, ratingSystem, mobile])
 
   if (lib.needsPin) return <PinGate onUnlocked={lib.reload} />
   // Nothing until the first load settles, so remote visitors don't see the empty state flash before the PIN prompt.
@@ -357,6 +361,11 @@ export default function App() {
                     <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} />
                   </>
                 )
+              ) : view === 'edit' && !mobile && !isRemote ? (
+                <>
+                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} />
+                  <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} />
+                </>
               ) : view === 'grid' ? (
                 <Grid
                   shots={visible}

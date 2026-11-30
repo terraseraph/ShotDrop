@@ -9,6 +9,7 @@ import { ensureDestLibrary, registerLibrary } from './library'
 import { registerRemoteBrowse } from './remote-routes'
 import { registerCurrentSession, setCurrentSession } from './current-session'
 import { registerTransfers } from './transfer-routes'
+import { registerGrade } from './grade-routes'
 import { registerRemoteOps } from './remoteops-routes'
 import { OpError, RemoteOpsService } from '../core/remoteops'
 import { listSources, metadataFile, resolveImage } from '../core/sources'
@@ -579,6 +580,7 @@ export async function createApi(core: Core, opts: ApiOptions = {}, restart: () =
   registerRemoteBrowse(app, core)
   registerCurrentSession(app, core)
   registerTransfers(app, core, local)
+  registerGrade(app, core, local)
   registerRemoteOps(app, core, remoteOps)
 
   // ---- remote web UI ----

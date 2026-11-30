@@ -2,6 +2,11 @@ import type { SessionRow } from '@shared/remote'
 import type { CloudAccount, CloudFolder, CloudLinkOptions, CloudProvider, CloudQuota, CloudState, DeletePreview, Destination, LibraryCounts, ExportOptions, ServerEvent, Session, Settings, Shot, ShotMetadata, ShotPatch, ShotSource, ShotSources, Status, TunnelState } from '@shared/types'
 import type { ExternalRemote, RemoteAccount, ServiceId } from '@shared/services'
 import type { LibraryMeta } from '@shared/remote'
+import type { Recipe, RecipeMeta } from '@shared/grade'
+
+export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
+export interface AiModel { id: string; provider: 'anthropic' | 'nous'; model: string; label: string }
+export interface AiState { providers: Record<'anthropic' | 'nous', { configured: boolean; fromEnv: boolean }>; models: AiModel[] }
 
 import type { BrowseResult, RemoteOp, RemoteSessions, SessionMeta, TransferJob } from '@shared/remote'
 
@@ -158,6 +163,21 @@ export const api = {
   filePath: (fileId: number) => req<{ path: string }>('GET', `/api/files/${fileId}/path`),
   sources: (id: number) => req<ShotSources>('GET', `/api/shots/${id}/sources`),
   develop: (id: number) => req<ShotSource>('POST', `/api/shots/${id}/develop`),
+
+  // Edit mode (local only): recipes, the linear working image, auto / AI grade, export.
+  grade: (id: number) => req<GradeState>('GET', `/api/shots/${id}/grade`),
+  saveGrade: (id: number, recipe: Recipe) => req<GradeState>('PUT', `/api/shots/${id}/grade`, { recipe }),
+  autoGrade: (id: number) => req<GradeState>('POST', `/api/shots/${id}/grade/auto`),
+  aiGrade: (id: number, b: { model?: string; look?: string }) => req<GradeState>('POST', `/api/shots/${id}/grade/ai`, b),
+  exportGrade: (id: number, b: { format: 'jpeg' | 'tiff'; quality?: number; dir?: string }) => req<{ path: string }>('POST', `/api/shots/${id}/grade/export`, b),
+  edited: () => req<number[]>('GET', '/api/grade/edited'),
+  aiState: () => req<AiState>('GET', '/api/grade/ai'),
+  setAiKey: (provider: 'anthropic' | 'nous', key: string) => req<AiState>('PUT', '/api/grade/ai', { provider, key }),
+  async working(id: number, signal?: AbortSignal): Promise<ArrayBuffer> {
+    const res = await fetch(withKey(`${base}/api/shots/${id}/grade/working`), { signal })
+    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? res.statusText)
+    return res.arrayBuffer()
+  },
   metadata: (id: number) => req<ShotMetadata>('GET', `/api/shots/${id}/metadata`),
   exportJpeg: (id: number, o: ExportOptions) => req<{ path: string }>('POST', `/api/shots/${id}/export`, o),
   shareLink: (id: number) => req<{ url: string | null; reason?: string; via?: string }>('GET', `/api/shots/${id}/link`),

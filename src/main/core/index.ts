@@ -18,6 +18,7 @@ import { TunnelService } from './tunnel'
 import { RcloneDaemon } from './rclone-rcd'
 import { setRcloneDaemon } from './remote'
 import { XmpService } from './xmp'
+import { GradeService } from './grade'
 import { PtpService } from '../ptp/service'
 
 export interface CoreOptions {
@@ -49,6 +50,7 @@ export class Core {
   readonly xmp: XmpService
   readonly tunnel: TunnelService
   readonly ptp: PtpService
+  readonly grade: GradeService
   apiState = { port: 0, remote: false }
 
   constructor(private opts: CoreOptions) {
@@ -57,6 +59,7 @@ export class Core {
     this.db = openDb(opts.dataDir)
     this.lib = new Library(this.db)
     this.previews = new Previewer(join(opts.dataDir, 'cache'))
+    this.grade = new GradeService(this.db, this.lib, opts.dataDir, join(opts.dataDir, 'cache'), () => this.settings.libraryDir)
     this.cloud = new CloudAccounts(join(opts.dataDir, 'rclone.conf'), () => toolPath(this.settings.rclonePath, 'rclone'))
     this.rcd = new RcloneDaemon({ cloud: this.cloud, rclonePath: () => this.settings.rclonePath, log: (m) => console.warn(m) })
     setRcloneDaemon(this.rcd)
