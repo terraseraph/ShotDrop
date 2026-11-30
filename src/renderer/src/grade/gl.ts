@@ -26,7 +26,11 @@ uniform int uLocalCount;
 // Weight of radial i at image-space pixel p (y down), as radialMask() in grade.ts.
 float radial(int i, vec2 p) {
   vec4 a = uLocals[i * 4], b = uLocals[i * 4 + 1];
-  float d = length(p - a.xy * uSize) / (a.z * max(uSize.x, uSize.y));
+  // oval: stretch in uLocals[i*4+2].w, angle in uLocals[i*4+3].w (radialMask in grade.ts)
+  float R = a.z * max(uSize.x, uSize.y), e = max(uLocals[i * 4 + 2].w, 1.0), an = uLocals[i * 4 + 3].w;
+  float ca = cos(an), sa = sin(an);
+  vec2 dv = p - a.xy * uSize;
+  float d = length(vec2((dv.x * ca + dv.y * sa) / (R * e), (-dv.x * sa + dv.y * ca) / R));
   float m = a.w > 0.0 ? 1.0 - smoothstep(1.0 - a.w, 1.0, d) : (d <= 1.0 ? 1.0 : 0.0);
   return b.x > 0.5 ? 1.0 - m : m;
 }`

@@ -173,6 +173,19 @@ export function RetouchPanel(p: PanelProps) {
           <Slider label="Blur" value={sl.blur ?? 0} min={0} max={100} onChange={(v) => setLocal(p.sel!.i, { blur: v })} />
           <Slider label="Size" value={Math.round(sl.r * 100)} min={1} max={100} reset={20} fmt={(v) => `${v}%`} onChange={(v) => setLocal(p.sel!.i, { r: v / 100 })} />
           <Slider label="Feather" value={sl.feather ?? 50} min={0} max={100} reset={50} onChange={(v) => setLocal(p.sel!.i, { feather: v })} />
+          <Slider
+            label="Stretch"
+            value={sl.e ?? 1}
+            min={1}
+            max={8}
+            step={0.05}
+            reset={1}
+            fmt={(v) => (v <= 1.02 ? 'Round' : `${v.toFixed(1)}×`)}
+            onChange={(v) => setLocal(p.sel!.i, v <= 1.02 ? { e: undefined, a: undefined } : { e: v })}
+          />
+          {(sl.e ?? 1) > 1.02 && (
+            <Slider label="Angle" value={sl.a ?? 0} min={-90} max={90} reset={0} fmt={(v) => `${Math.round(v)}°`} onChange={(v) => setLocal(p.sel!.i, { a: v })} />
+          )}
           <label className="rt-check">
             <input type="checkbox" checked={!!sl.invert} onChange={(e) => setLocal(p.sel!.i, { invert: e.target.checked })} /> Apply outside the circle
           </label>
@@ -347,9 +360,15 @@ export function RetouchOverlay(o: OverlayProps) {
           ...r,
           local: (r.local ?? []).map((l, j) => {
             if (j !== d.i) return l
-            if (d.what === 'edge') return { ...l, r: Math.min(1, Math.max(0.01, Math.hypot((x - l.x) * dw, (y - l.y) * dh) / long)) }
-            // The inner circle is where the effect is full strength: its radius sets the feather.
-            if (d.what === 'inner') return { ...l, feather: Math.round(Math.min(100, Math.max(0, 100 * (1 - Math.hypot((x - l.x) * dw, (y - l.y) * dh) / (l.r * long))))) }
+            const dist = Math.hypot((x - l.x) * dw, (y - l.y) * dh)
+            // Side handle: the width (r). Stretch handle: the oval's length and angle.
+            if (d.what === 'edge') return { ...l, r: Math.min(1, Math.max(0.01, dist / long)) }
+            if (d.what === 'stretch') {
+              const e = Math.min(8, Math.max(1, dist / (l.r * long)))
+              return e < 1.05 ? { ...l, e: undefined, a: undefined } : { ...l, e: Math.round(e * 100) / 100, a: Math.round((Math.atan2((y - l.y) * dh, (x - l.x) * dw) * 180) / Math.PI) }
+            }
+            // The inner ring is where the effect is full strength: its size (along the long axis) sets the feather.
+            if (d.what === 'inner') return { ...l, feather: Math.round(Math.min(100, Math.max(0, 100 * (1 - dist / (l.r * (l.e ?? 1) * long))))) }
             return { ...l, x: cx, y: cy }
           })
         }
@@ -424,19 +443,32 @@ export function RetouchOverlay(o: OverlayProps) {
       {size.cw > 0 &&
         (o.recipe.local ?? []).map((l, i) => {
           const on = o.sel?.kind === 'local' && o.sel.i === i
-          const R = l.r * long
+          const R = l.r * long, E = l.e ?? 1, ang = l.a ?? 0, rad = (ang * Math.PI) / 180, ca = Math.cos(rad), sa = Math.sin(rad)
+          const cx = X(l.x), cy = Y(l.y), inner = 1 - (l.feather ?? 50) / 100
+          const oval = (k: number, cls: string, d?: Drag) => (
+            <ellipse cx={cx} cy={cy} rx={R * E * k} ry={R * k} transform={`rotate(${ang} ${cx} ${cy})`} className={cls} onPointerDown={d ? start(d) : undefined} />
+          )
           return (
             <g key={`l${i}`} className={`rt-radial ${on ? 'on' : ''} ${l.invert ? 'inv' : ''}`}>
-              <circle cx={X(l.x)} cy={Y(l.y)} r={R} className="ring" />
-              <circle cx={X(l.x)} cy={Y(l.y)} r={R} className="hit" onPointerDown={start({ what: 'center', kind: 'local', i })} />
-              {(l.feather ?? 50) > 0 && <circle cx={X(l.x)} cy={Y(l.y)} r={R * (1 - (l.feather ?? 50) / 100)} className="feather" />}
+              {oval(1, 'ring')}
+              {oval(1, 'hit', { what: 'center', kind: 'local', i })}
+              {(l.feather ?? 50) > 0 && oval(inner, 'feather')}
               {on && (
-                <circle cx={X(l.x) - R * (1 - (l.feather ?? 50) / 100)} cy={Y(l.y)} r={5} className="inner" onPointerDown={start({ what: 'inner', kind: 'local', i })}>
+                <circle cx={cx - R * E * inner * ca} cy={cy - R * E * inner * sa} r={5} className="inner" onPointerDown={start({ what: 'inner', kind: 'local', i })}>
                   <title>Drag to set where the effect fades out (feather)</title>
                 </circle>
               )}
-              <circle cx={X(l.x)} cy={Y(l.y)} r={on ? 7 : 5} className="pin" onPointerDown={start({ what: 'center', kind: 'local', i })} />
-              {on && <circle cx={X(l.x) + R} cy={Y(l.y)} r={6} className="edge" onPointerDown={start({ what: 'edge', kind: 'local', i })} />}
+              <circle cx={cx} cy={cy} r={on ? 7 : 5} className="pin" onPointerDown={start({ what: 'center', kind: 'local', i })} />
+              {on && (
+                <>
+                  <circle cx={cx + R * E * ca} cy={cy + R * E * sa} r={6} className="stretch" onPointerDown={start({ what: 'stretch', kind: 'local', i })}>
+                    <title>Drag to stretch into an oval and turn it</title>
+                  </circle>
+                  <circle cx={cx - R * sa} cy={cy + R * ca} r={6} className="edge" onPointerDown={start({ what: 'edge', kind: 'local', i })}>
+                    <title>Drag to change the size</title>
+                  </circle>
+                </>
+              )}
             </g>
           )
         })}

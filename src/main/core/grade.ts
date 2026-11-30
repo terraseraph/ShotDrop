@@ -628,7 +628,7 @@ async function annotate(jpeg: Buffer, tools: Recipe | null, grid: boolean): Prom
   const tag = (x: number, y: number, t: string, colour: string): string =>
     `<text x="${x}" y="${y}" fill="${colour}" font-weight="bold">${t}</text>`
   tools?.local?.forEach((l, i) => {
-    shapes += `<circle cx="${l.x * W}" cy="${l.y * H}" r="${l.r * long}" fill="none" stroke="#f2b134" stroke-width="2" stroke-dasharray="${l.invert ? '8 5' : '0'}"/>`
+    shapes += `<ellipse cx="${l.x * W}" cy="${l.y * H}" rx="${l.r * long * (l.e ?? 1)}" ry="${l.r * long}" transform="rotate(${l.a ?? 0} ${l.x * W} ${l.y * H})" fill="none" stroke="#f2b134" stroke-width="2" stroke-dasharray="${l.invert ? '8 5' : '0'}"/>`
     labels += tag(l.x * W + 4, l.y * H - 4, `L${i + 1}`, '#f2b134')
   })
   tools?.spots?.forEach((sp, i) => {

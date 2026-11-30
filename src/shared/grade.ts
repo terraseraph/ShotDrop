@@ -66,6 +66,9 @@ export interface Radial {
   label?: string
   /** Hidden: kept in the recipe but not rendered or exported (the layer list's eye toggle). */
   off?: boolean
+  /** Oval: stretch (the long axis is r * e, 1..8) and the long axis' angle in degrees (0 = horizontal, y down). */
+  e?: number
+  a?: number
 }
 
 /** Spot heal: replaces a small round area with a patch from a nearby source spot. */
@@ -159,6 +162,12 @@ export function sanitize(r: unknown): Recipe {
         k('clarity', -100, 100)
         k('blur', 0, 100)
         if (typeof l.label === 'string' && l.label.trim()) o.label = l.label.trim().slice(0, 60)
+        const st = num(l.e, 1, 8)
+        if (st !== undefined && st > 1.02) {
+          o.e = st
+          const an = num(l.a, -180, 180)
+          if (an) o.a = an
+        }
         return o
       })
       .slice(0, MAX_LOCAL)
@@ -376,7 +385,7 @@ export interface Prepared {
   wheels: Float32Array // 3 x rgb: shadows, midtones, highlights
   balance: number
   /** Radials, LOCAL_STRIDE floats each (4 vec4s): x, y, r, feather(0..1) | invert(0/1), exposure(EV), temp, saturation |
-   *  clarity, blur, tint, 0 | colour wash r, g, b offsets (luminance-neutral, already scaled), 0. */
+   *  clarity, blur, tint, stretch | colour wash r, g, b offsets (luminance-neutral, already scaled), angle (radians). */
   locals: Float32Array
   localCount: number
   /** Spots, SPOT_STRIDE floats each: x, y, r, mode (0 heal, 1 fill) | sx, sy, stretch, angle (radians) | gain r, g, b, 0 (three vec4s). */
@@ -415,7 +424,7 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
   const locals = new Float32Array(MAX_LOCAL * LOCAL_STRIDE)
   const ls = (rc.local ?? []).filter((l) => !l.off)
   ls.forEach((l, i) =>
-    locals.set([l.x, l.y, l.r, (l.feather ?? 50) / 100, l.invert ? 1 : 0, l.exposure ?? 0, l.temp ?? 0, l.saturation ?? 0, l.clarity ?? 0, l.blur ?? 0, l.tint ?? 0, 0, ...washRgb(l.hue, l.colour), 0], i * LOCAL_STRIDE)
+    locals.set([l.x, l.y, l.r, (l.feather ?? 50) / 100, l.invert ? 1 : 0, l.exposure ?? 0, l.temp ?? 0, l.saturation ?? 0, l.clarity ?? 0, l.blur ?? 0, l.tint ?? 0, l.e ?? 1, ...washRgb(l.hue, l.colour), ((l.a ?? 0) * Math.PI) / 180], i * LOCAL_STRIDE)
   )
   const spots = new Float32Array(MAX_SPOTS * SPOT_STRIDE)
   const sp = (rc.spots ?? []).filter((x) => !x.off)
@@ -452,8 +461,11 @@ export const SIGMA_LARGE = 0.008 // clarity and local blur: ~16px at 2048
 /** 0..1 weight of radial `i` at pixel (px, py) of a w x h image. */
 export function radialMask(p: Prepared, i: number, px: number, py: number, w: number, h: number): number {
   const L = p.locals, o = i * LOCAL_STRIDE
-  const long = Math.max(w, h)
-  const d = Math.hypot(px - L[o] * w, py - L[o + 1] * h) / (L[o + 2] * long)
+  const long = Math.max(w, h), R = L[o + 2] * long
+  // Oval: distance in the radial's own axes, the long one stretched by e.
+  const e = Math.max(1, L[o + 11]), ca = Math.cos(L[o + 15]), sa = Math.sin(L[o + 15])
+  const dx = px - L[o] * w, dy = py - L[o + 1] * h
+  const d = Math.hypot((dx * ca + dy * sa) / (R * e), (-dx * sa + dy * ca) / R)
   const f = L[o + 3]
   const m = f > 0 ? 1 - smooth(1 - f, 1, d) : d <= 1 ? 1 : 0
   return L[o + 4] ? 1 - m : m
