@@ -183,6 +183,7 @@ export const api = {
   /** Browsers and phones: the full-size edit as a download. */
   gradeDownloadUrl: (id: number, format: 'jpeg' | 'tiff') => withKey(`${base}/api/shots/${id}/grade/download?format=${format}`),
   edited: () => req<number[]>('GET', '/api/grade/edited'),
+  aiSuggest: (id: number, b: { model?: string }) => req<{ chips: { label: string; ask: string }[]; model: string }>('POST', `/api/shots/${id}/grade/ai-suggest`, b),
   aiLooks: (id: number, b: { model?: string; theme?: string }) => req<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }>('POST', `/api/shots/${id}/grade/ai-looks`, b),
   aiRefine: (id: number, b: { model?: string; note: string; look?: string; history?: string[] }) => req<GradeState>('POST', `/api/shots/${id}/grade/ai-refine`, b),
   aiEdit: (id: number, b: { model?: string; note?: string; look?: string; passes?: number }) => req<GradeState & { passes: number }>('POST', `/api/shots/${id}/grade/ai-edit`, b),

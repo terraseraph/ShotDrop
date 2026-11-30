@@ -7,7 +7,7 @@ import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from 
 import { Icon } from './Icon'
 import { Slider } from './edit/Slider'
 import { ChipDial, type DialParam } from './edit/Dial'
-import { Assistant, type AssistantHandle, type Turn } from './edit/Assistant'
+import { Assistant, type AssistantHandle, type Chip, type Turn } from './edit/Assistant'
 import { LooksPanel, type AiLook, type WB } from './edit/LooksPanel'
 import { LOOKS, TONES, type Tone } from '@shared/looks'
 import { EditsPanel } from './edit/EditsPanel'
@@ -94,7 +94,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
   const [showHist, setShowHist] = useState(true)
   const [pinOutlines, setPinOutlines] = useState(() => store.get(PIN_KEY, '0') === '1')
-  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | null>(null)
+  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | 'suggest' | null>(null)
   const [tool, setToolState] = useState<Tool | null>(() => {
     const t = store.get(TOOL_KEY, 'light')
     return (TOOLS.some((x) => x.id === t) ? t : null) as Tool | null
@@ -112,6 +112,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [tone, setTone] = useState<Tone>(TONES[0])
   const [presets, setPresets] = useState<Preset[]>([])
   const [aiLooks, setAiLooks] = useState<AiLook[]>([])
+  /** AI-suggested requests for this photo (chips in the AI bar). */
+  const [aiChips, setAiChips] = useState<Chip[]>([])
   const [sel, setSel] = useState<Sel>(null)
   const [adding, setAdding] = useState<Adding>(null)
   const [brush, setBrush] = useState<Brush>({ size: 3, strength: 30, soft: 60 })
@@ -192,6 +194,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setRecipe({})
     setMeta(null)
     setAiLooks([])
+    setAiChips([])
     setSel(null)
     setAdding(null)
     setBeforeUrl(null)
@@ -496,6 +499,21 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       resetLook(g.recipe)
       takeSaved(g.recipe, g.meta)
       setTurns((t) => t.map((x) => (x.id === turnId ? { ...x, reply: g.recipe.reason || 'Done.' } : x)))
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+  const runSuggest = async (): Promise<void> => {
+    if (shotId === null) return
+    const m = await pickModel()
+    if (!m) return
+    const id = shotId
+    setBusy('suggest')
+    try {
+      const r = await api.aiSuggest(id, { model: m })
+      if (idRef.current === id) setAiChips(r.chips)
     } catch (e) {
       toast((e as Error).message, 'error')
     } finally {
@@ -927,6 +945,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           ready={!!work}
           onAsk={(t, full, passes) => void ask(t, full, passes)}
           onAuto={() => void runAuto()}
+          suggested={aiChips}
+          suggesting={busy === 'suggest'}
+          onSuggest={() => void runSuggest()}
           onUndo={undoTurn}
           mobile={mobile}
           toast={toast}

@@ -73,6 +73,16 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
     }
   })
 
+  /** AI suggestions: a few edit requests suited to this photo (chips in the AI bar; not saved). */
+  app.post('/api/shots/:id/grade/ai-suggest', { schema: { body: { type: 'object', properties: { model: { type: 'string' } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return await core.grade.aiSuggest(id(req), (req.body ?? {}) as { model?: string })
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+
   /** AI retouch: vignette, radial adjustments, spot heals placed by coordinates. */
   app.post('/api/shots/:id/grade/ai-retouch', { schema: { body: { type: 'object', properties: { model: { type: 'string' }, note: { type: 'string', maxLength: 600 }, look: { type: 'string', maxLength: 600 }, passes: { type: 'integer', minimum: 1, maximum: 3 } } } } }, async (req, reply) => {
     if (!exists(req, reply)) return reply

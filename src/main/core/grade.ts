@@ -208,6 +208,14 @@ export class GradeService {
     return this.ai.looks({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, source: this.source(shotId), theme: o.theme?.trim().slice(0, 80) || undefined })
   }
 
+  /** AI suggestions: short edit requests suited to this photo, shown as chips in the AI bar. Nothing is saved. */
+  async aiSuggest(shotId: number, o: { model?: string }): Promise<{ chips: { label: string; ask: string }[]; model: string }> {
+    if (!this.lib.get(shotId)) throw new Error('Shot not found')
+    const current = this.get(shotId).recipe
+    const jpeg = await this.preview(shotId, current)
+    return this.ai.suggest({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, source: this.source(shotId) })
+  }
+
   /**
    * AI retouch: local edits by coordinates (vignette, radials incl. blur, spot fixes, dodge & burn, detail), replacing
    * earlier ones. With passes > 1 the model then reviews its own result (rendered, with its tools outlined and numbered)

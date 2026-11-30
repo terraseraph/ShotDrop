@@ -19,6 +19,10 @@ interface Props {
   /** Send a request. `full` = a fresh grade + retouch (Auto edit); otherwise change the current edit. */
   onAsk: (text: string, full: boolean, passes: number) => void
   onAuto: () => void
+  /** AI-suggested requests for this photo, and asking for them. */
+  suggested: Chip[]
+  suggesting: boolean
+  onSuggest: () => void
   onUndo: (id: number) => void
   mobile: boolean
   toast: (t: string, tone?: 'error' | 'info') => void
@@ -26,7 +30,59 @@ interface Props {
 
 export interface AssistantHandle { focus: () => void }
 
-const CHIPS = ['Warmer skin', 'Darker background', 'Fix the marks', 'Softer skin', 'More colour', 'More mood', 'Brighter', 'Cyberpunk', 'Neon glow', 'Vintage film']
+/** A suggestion: a short label, and the fuller instruction the AI gets. */
+export interface Chip { label: string; ask: string }
+
+const GROUPS: { title: string; chips: Chip[] }[] = [
+  {
+    title: 'Skin & body',
+    chips: [
+      { label: 'Warmer skin', ask: 'warmer, healthier skin tones' },
+      { label: 'Softer skin', ask: 'softer, smoother skin without losing texture' },
+      { label: 'Glowing skin', ask: 'glowing skin: a soft luminous sheen on the highlights, gentle glow' },
+      { label: 'Even skin tone', ask: 'even out blotchy or red patches on the skin' },
+      { label: 'Gym', ask: 'gym look: punchy contrast, more clarity and local sharpening on muscle definition, dodge and burn the contours, slightly desaturated' },
+      { label: 'Tattoos', ask: 'make the tattoos stand out: crisper lines, deeper blacks and richer ink colour on the tattooed areas only' },
+      { label: 'Sculpt', ask: 'sculpt the body with dodge and burn: lift the highlights, deepen shadows along the curves' },
+      { label: 'Tan', ask: 'a warm sun-kissed tan on the skin' }
+    ]
+  },
+  {
+    title: 'Light & focus',
+    chips: [
+      { label: 'Brighter', ask: 'brighter overall, keep the highlights' },
+      { label: 'Darker background', ask: 'darker background so the subject stands out' },
+      { label: 'Blur background', ask: 'blur the background behind the subject (shallow depth of field look)' },
+      { label: 'Vignette', ask: 'a soft vignette drawing the eye to the subject' },
+      { label: 'Spotlight', ask: 'a spotlight on the subject: brighten them, let the surroundings fall off' },
+      { label: 'Sharpen', ask: 'sharpen the important details: eyes, features, textures' },
+      { label: 'More mood', ask: 'more mood: deeper shadows and richer contrast' },
+      { label: 'Soft & airy', ask: 'soft and airy: lifted shadows, lower contrast, light and clean' }
+    ]
+  },
+  {
+    title: 'Colour & style',
+    chips: [
+      { label: 'More colour', ask: 'more colour' },
+      { label: 'Pop colours', ask: 'accentuate the colours: make the strongest colours pop without touching skin' },
+      { label: 'Muted tones', ask: 'muted, desaturated tones with a film feel' },
+      { label: 'Golden hour', ask: 'golden hour light: warm glow, soft highlights' },
+      { label: 'Cyberpunk', ask: 'cyberpunk look' },
+      { label: 'Neon glow', ask: 'neon glow look' },
+      { label: 'Vintage film', ask: 'vintage film look' },
+      { label: 'Black & white', ask: 'a rich black and white conversion' }
+    ]
+  },
+  {
+    title: 'Fix',
+    chips: [
+      { label: 'Fix the marks', ask: 'fix the marks and blemishes' },
+      { label: 'Remove distractions', ask: 'remove small distractions in the background' },
+      { label: 'Fix colour cast', ask: 'remove the colour cast from the lighting, natural whites' },
+      { label: 'Recover highlights', ask: 'recover blown or bright highlights' }
+    ]
+  }
+]
 const PASSES_KEY = 'shotdrop.edit.passes'
 
 /**
@@ -37,7 +93,7 @@ const PASSES_KEY = 'shotdrop.edit.passes'
 export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p, ref) {
   const [text, setText] = useState('')
   /** Suggestion chips picked so far: they stack and go out together with whatever is typed. */
-  const [picked, setPicked] = useState<string[]>([])
+  const [picked, setPicked] = useState<Chip[]>([])
   const [pop, setPop] = useState<'none' | 'suggest' | 'history' | 'settings'>('none')
   const [hideLast, setHideLast] = useState<number | null>(null)
   const [provider, setProvider] = useState<'anthropic' | 'nous'>('anthropic')
@@ -76,7 +132,7 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
   }, [none])
 
   const send = (t: string, full = false): void => {
-    const v = [...picked, t.trim()].filter(Boolean).join(', ')
+    const v = [...picked.map((c) => c.ask), t.trim()].filter(Boolean).join('; ')
     if (!v && !full) return
     p.onAsk(v || 'Auto edit', full, passes)
     setText('')
@@ -84,6 +140,22 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
     setPop('none')
     setHideLast(null)
     input.current?.blur()
+  }
+  const chip = (c: Chip) => {
+    const on = picked.some((x) => x.label === c.label)
+    return (
+      <button
+        key={c.label}
+        className={`ab-chip ${on ? 'on' : ''}`}
+        aria-pressed={on}
+        title={c.ask}
+        disabled={!p.ready || p.busy || none}
+        onClick={() => setPicked((l) => (on ? l.filter((x) => x.label !== c.label) : [...l, c]))}
+      >
+        {on && <Icon name="check" size={11} />}
+        {c.label}
+      </button>
+    )
   }
   const saveKey = async (): Promise<void> => {
     try {
@@ -115,21 +187,23 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
                     <Sparkle /> Auto edit
                   </button>
                   <button className="ab-chip" disabled={!p.ready || p.busy} onClick={() => { setPop('none'); p.onAuto() }} title="Colour cast and exposure, without AI">Quick fix</button>
-                  {CHIPS.map((c) => {
-                    const on = picked.includes(c)
-                    return (
-                      <button
-                        key={c}
-                        className={`ab-chip ${on ? 'on' : ''}`}
-                        aria-pressed={on}
-                        disabled={!p.ready || p.busy || none}
-                        onClick={() => setPicked((l) => (on ? l.filter((x) => x !== c) : [...l, c]))}
-                      >
-                        {on && <Icon name="check" size={11} />}
-                        {c}
+                </div>
+                <div className="ab-groups">
+                  <div className="ab-group">
+                    <span className="ab-group-t">For this photo</span>
+                    <div className="ab-chips">
+                      {p.suggested.map(chip)}
+                      <button className="ab-chip ghost" disabled={!p.ready || p.busy || none || p.suggesting} onClick={p.onSuggest} title="AI looks at this photo and suggests edits for it">
+                        {p.suggesting ? <span className="spin" /> : <Sparkle />} {p.suggested.length ? 'More ideas' : 'Suggest for this photo'}
                       </button>
-                    )
-                  })}
+                    </div>
+                  </div>
+                  {GROUPS.map((g) => (
+                    <div key={g.title} className="ab-group">
+                      <span className="ab-group-t">{g.title}</span>
+                      <div className="ab-chips">{g.chips.map(chip)}</div>
+                    </div>
+                  ))}
                 </div>
                 <p className="ab-hint ab-stack-hint">
                   {picked.length
@@ -244,9 +318,9 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
         <span className="ab-spark"><Sparkle /></span>
         <div className="ab-field">
           {picked.map((c) => (
-            <span key={c} className="ab-tag">
-              {c}
-              <button type="button" onClick={() => setPicked((l) => l.filter((x) => x !== c))} aria-label={`Remove ${c}`}><Icon name="close" size={9} /></button>
+            <span key={c.label} className="ab-tag" title={c.ask}>
+              {c.label}
+              <button type="button" onClick={() => setPicked((l) => l.filter((x) => x.label !== c.label))} aria-label={`Remove ${c.label}`}><Icon name="close" size={9} /></button>
             </span>
           ))}
         <input

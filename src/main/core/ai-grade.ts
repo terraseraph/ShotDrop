@@ -119,6 +119,19 @@ export class AiGrader {
     return { looks, model: r.model }
   }
 
+  /** Short edit requests that would suit this photo, for the AI bar's suggestion chips. */
+  async suggest(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; source: 'raw' | 'jpeg' }): Promise<{ chips: { label: string; ask: string }[]; model: string }> {
+    const text = this.context(o) + '\n(The image above already has the current recipe applied.)'
+    const r = await this.ask(o.modelId, SUGGEST_SYSTEM, text, o.jpeg, 1200)
+    const list = Array.isArray(r.json?.chips) ? r.json.chips : []
+    const chips = list
+      .slice(0, 8)
+      .map((c: any) => ({ label: String(c?.label ?? '').trim().slice(0, 28), ask: String(c?.ask ?? '').trim().slice(0, 300) }))
+      .filter((c: { label: string; ask: string }) => c.label && c.ask)
+    if (!chips.length) throw new Error(`${r.model} didn't suggest anything — try again`)
+    return { chips, model: r.model }
+  }
+
   /** Local retouching with coordinates: vignette, radial adjustments (incl. blur), spot heals, detail. */
   async retouch(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; source: 'raw' | 'jpeg'; review: boolean }): Promise<{ recipe: Recipe; model: string; done: boolean }> {
     const text = [
@@ -204,6 +217,10 @@ curve: [[x,y], ...] 0..1 points (e.g. [[0,0.1],[1,0.95]] fades blacks for a film
 Saturation -100 plus grade shadows/highlights in two hues gives a duotone.
 Make them genuinely different and flattering for skin. Reply with JSON only:
 {"looks": [{"name": "Two words", "description": "under 10 words", "recipe": {...}}, ...]}`
+
+const SUGGEST_SYSTEM = `You are a photo editor looking at one photo with a photographer who doesn't know how to edit. Suggest 6 specific edits that would make THIS photo better, each as a button they can press.
+Be concrete about what you see: name the subject, area or feature (e.g. "Sharpen the tattoo on her back", "Darken the bright window", "Warm the skin on his arms", "Blur the busy couch behind them"). Mix kinds: light, colour, skin, focus on the subject, background, small fixes, and one bolder creative idea. Skip anything the photo already does well.
+Reply with JSON only: {"chips": [{"label": "2-3 words", "ask": "one clear instruction for the editor, under 25 words"}, ...]}`
 
 const RETOUCH_SYSTEM = `You are a retoucher placing local edits on a photo. The image has a faint grid with labels: x runs 0 (left) to 1 (right), y runs 0 (top) to 1 (bottom). Use it to give positions.
 Tools (all optional; return only what helps, an empty object is fine):
