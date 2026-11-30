@@ -68,17 +68,17 @@ export class AiGrader {
     }
   }
 
-  private context(o: { stats: GradeStats; exif: Record<string, unknown>; current: Recipe; look?: string; source: 'raw' | 'jpeg' }): string {
+  private context(o: { stats: GradeStats; exif: Record<string, unknown>; current: Recipe; look?: string; source: 'raw' | 'jpeg' | 'video' }): string {
     return [
       o.look !== undefined ? `Target look: ${o.look || DEFAULT_LOOK}` : '',
-      `Source: ${o.source === 'raw' ? 'RAW decode with a neutral default tone curve' : "camera JPEG (maker's tone curve already applied)"}`,
+      `Source: ${o.source === 'raw' ? 'RAW decode with a neutral default tone curve' : o.source === 'video' ? 'a VIDEO clip (8-bit, already tone-mapped). When the image shows numbered frames, they are key frames of the same clip: one grade must suit all of them. Local tools (local, spots, strokes) do not apply to video: leave them out.' : "camera JPEG (maker's tone curve already applied)"}`,
       `EXIF: ${JSON.stringify(o.exif)}`,
       `Stats of the image as shown (display-space luminance percentiles, linear grey-world mean RGB, share of clipped pixels): ${JSON.stringify(o.stats)}`,
       `Current recipe: ${JSON.stringify(o.current)}`
     ].filter(Boolean).join('\n')
   }
 
-  async grade(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; look: string; source: 'raw' | 'jpeg' }): Promise<{ recipe: Recipe; model: string }> {
+  async grade(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; look: string; source: 'raw' | 'jpeg' | 'video' }): Promise<{ recipe: Recipe; model: string }> {
     const text = this.context(o) + '\n(The image above has none of the current recipe applied: it is the as-shot rendering.)'
     const r = await this.ask(o.modelId, SYSTEM, text, o.jpeg)
     return { recipe: sanitize(r.json), model: r.model }
@@ -88,7 +88,7 @@ export class AiGrader {
    * Conversation turn: the photographer says what to change; the model returns the COMPLETE updated recipe (global
    * grade and local tools), changing only what the request needs. Sees the current render with grid and tools outlined.
    */
-  async refine(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; history: string[]; source: 'raw' | 'jpeg' }): Promise<{ recipe: Recipe; model: string }> {
+  async refine(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; history: string[]; source: 'raw' | 'jpeg' | 'video' }): Promise<{ recipe: Recipe; model: string }> {
     const text = [
       this.context(o),
       `Mood to keep: ${o.look}`,
@@ -101,7 +101,7 @@ export class AiGrader {
   }
 
   /** A handful of distinct, named looks that would suit this photo (shown as a gallery). */
-  async looks(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; source: 'raw' | 'jpeg'; theme?: string }): Promise<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }> {
+  async looks(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; source: 'raw' | 'jpeg' | 'video'; theme?: string }): Promise<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }> {
     const text = [
       this.context(o),
       '(The image above already has the current recipe applied.)',
@@ -120,7 +120,7 @@ export class AiGrader {
   }
 
   /** Short edit requests that would suit this photo, for the AI bar's suggestion chips. */
-  async suggest(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; source: 'raw' | 'jpeg' }): Promise<{ chips: { label: string; ask: string }[]; model: string }> {
+  async suggest(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; source: 'raw' | 'jpeg' | 'video' }): Promise<{ chips: { label: string; ask: string }[]; model: string }> {
     const text = this.context(o) + '\n(The image above already has the current recipe applied.)'
     const r = await this.ask(o.modelId, SUGGEST_SYSTEM, text, o.jpeg, 1200)
     const list = Array.isArray(r.json?.chips) ? r.json.chips : []
@@ -133,7 +133,7 @@ export class AiGrader {
   }
 
   /** Local retouching with coordinates: vignette, radial adjustments (incl. blur), spot heals, detail. */
-  async retouch(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; source: 'raw' | 'jpeg'; review: boolean }): Promise<{ recipe: Recipe; model: string; done: boolean }> {
+  async retouch(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; note: string; look: string; source: 'raw' | 'jpeg' | 'video'; review: boolean }): Promise<{ recipe: Recipe; model: string; done: boolean }> {
     const text = [
       this.context(o),
       `Mood to keep: ${o.look}`,

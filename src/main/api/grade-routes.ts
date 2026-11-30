@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify'
-import { createReadStream, rmSync, statSync } from 'node:fs'
+import { createReadStream, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute } from 'node:path'
 import type { Core } from '../core'
 import type { Provider } from '../core/ai-grade'
@@ -71,6 +71,54 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
     } catch (e) {
       return fail(reply, e)
     }
+  })
+
+  // ---- video: the frame shown, key frames for the AI, export through a LUT
+  app.get('/api/shots/:id/video', async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return await core.grade.video(id(req))
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+  app.put('/api/shots/:id/video', { schema: { body: { type: 'object', properties: { t: { type: 'number', minimum: 0 }, keys: { type: 'array', items: { type: 'number', minimum: 0 }, maxItems: 12 } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return await core.grade.setVideo(id(req), (req.body ?? {}) as { t?: number; keys?: number[] })
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+  app.post('/api/shots/:id/video/keys/auto', async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return await core.grade.autoKeys(id(req))
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+  app.post('/api/shots/:id/video/export', async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return core.grade.exportVideo(id(req))
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+  /** A .cube LUT of a recipe's colour, as a download. */
+  app.post('/api/grade/cube', { schema: { body: { type: 'object', required: ['recipe'], properties: { recipe: { type: 'object' }, name: { type: 'string', maxLength: 80 } } } } }, async (req, reply) => {
+    const b = req.body as { recipe: unknown; name?: string }
+    const name = (b.name || 'ShotDrop look').replace(/[^\w .-]/g, '').trim() || 'ShotDrop look'
+    reply.header('content-type', 'text/plain; charset=utf-8').header('content-disposition', `attachment; filename="${name}.cube"`)
+    return core.grade.cube(b.recipe, name)
+  })
+  /** The same, written to a path picked in the desktop Save dialog (this computer only). */
+  app.post('/api/grade/cube/save', { ...local, schema: { body: { type: 'object', required: ['recipe', 'file'], properties: { recipe: { type: 'object' }, name: { type: 'string', maxLength: 80 }, file: { type: 'string', minLength: 3 } } } } }, async (req, reply) => {
+    const b = req.body as { recipe: unknown; name?: string; file: string }
+    if (!isAbsolute(b.file) || !/\.cube$/i.test(b.file)) return reply.code(400).send({ error: 'file must be an absolute .cube path' })
+    writeFileSync(b.file, core.grade.cube(b.recipe, b.name || 'ShotDrop look'))
+    return { path: b.file }
   })
 
   /** AI suggestions: a few edit requests suited to this photo (chips in the AI bar; not saved). */

@@ -989,3 +989,30 @@ export function neutralFrom(rgb: [number, number, number]): { temp: number; tint
   const t = gainsToTempTint(g / r, 1, g / b)
   return { temp: Math.max(-100, Math.min(100, t.temp)), tint: Math.max(-100, Math.min(100, t.tint)) }
 }
+
+/** The colour part of a recipe: what a 3D LUT can carry (no local tools, no neighbourhood effects). */
+export function colourOnly(rc: Recipe): Recipe {
+  const { local: _l, spots: _s, strokes: _k, vignette: _v, sharpen: _sh, clarity: _c, glow: _g, reason: _r, ...rest } = rc
+  return rest
+}
+
+/**
+ * A 3D LUT (.cube) of a recipe's colour: display-space input (sRGB / Rec.709 footage, JPEGs) to the graded output,
+ * through the same per-pixel pipeline as photos (white balance, exposure, tone, curve, mixer, grade, Tonal focus).
+ * Vignette, sharpening, clarity, glow and local tools need neighbouring pixels, so a LUT can't hold them.
+ */
+export function cubeLut(rc: Recipe, size = 33, title = 'ShotDrop look'): string {
+  const p = prepare(colourOnly(rc), BASE_JPEG)
+  const n = Math.max(2, Math.min(65, Math.round(size)))
+  const out = new Float32Array(3)
+  const lin = new Float32Array(n).map((_, i) => srgbToLinear(i / (n - 1)))
+  const lines = [`TITLE "${title.replace(/"/g, "'").slice(0, 60)}"`, `# Made with ShotDrop`, `LUT_3D_SIZE ${n}`, 'DOMAIN_MIN 0 0 0', 'DOMAIN_MAX 1 1 1']
+  // Red changes fastest, then green, then blue (the .cube convention).
+  for (let b = 0; b < n; b++)
+    for (let g = 0; g < n; g++)
+      for (let r = 0; r < n; r++) {
+        applyPixel(p, lin[r], lin[g], lin[b], out, 0)
+        lines.push(`${out[0].toFixed(6)} ${out[1].toFixed(6)} ${out[2].toFixed(6)}`)
+      }
+  return lines.join('\n') + '\n'
+}

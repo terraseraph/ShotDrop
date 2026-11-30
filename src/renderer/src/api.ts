@@ -4,7 +4,8 @@ import type { ExternalRemote, RemoteAccount, ServiceId } from '@shared/services'
 import type { LibraryMeta } from '@shared/remote'
 import type { Recipe, RecipeMeta } from '@shared/grade'
 
-export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
+export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' | 'video' }
+export interface VideoState { duration: number; width: number; height: number; fps: number; t: number; keys: number[] }
 export interface Preset { id: number; name: string; recipe: Recipe; full?: boolean }
 export interface GradeJob { id: number; kind: 'apply' | 'export'; total: number; done: number; failed: number; errors: string[]; status: 'running' | 'done' | 'cancelled'; paths: string[] }
 export interface AiModel { id: string; provider: 'anthropic' | 'nous'; model: string; label: string }
@@ -190,6 +191,16 @@ export const api = {
   applyGrade: (from: number, ids: number[], mode: 'match' | 'look') => req<GradeJob>('POST', '/api/grade/apply', { from, ids, mode }),
   exportBatch: (ids: number[], format: 'jpeg' | 'tiff') => req<GradeJob>('POST', '/api/grade/export-batch', { ids, format }),
   gradeJob: (jid: number) => req<GradeJob>('GET', `/api/grade/jobs/${jid}`),
+  video: (id: number) => req<VideoState>('GET', `/api/shots/${id}/video`),
+  setVideo: (id: number, b: { t?: number; keys?: number[] }) => req<VideoState>('PUT', `/api/shots/${id}/video`, b),
+  autoKeys: (id: number) => req<VideoState>('POST', `/api/shots/${id}/video/keys/auto`),
+  exportVideo: (id: number) => req<GradeJob>('POST', `/api/shots/${id}/video/export`),
+  saveCube: (b: { recipe: Recipe; name: string; file: string }) => req<{ path: string }>('POST', '/api/grade/cube/save', b),
+  async cubeText(recipe: Recipe, name: string): Promise<string> {
+    const res = await fetch(withKey(`${base}/api/grade/cube`), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ recipe, name }) })
+    if (!res.ok) throw new Error(res.statusText)
+    return res.text()
+  },
   cancelGradeJob: (jid: number) => req<{ ok: boolean }>('POST', `/api/grade/jobs/${jid}/cancel`),
   aiRetouch: (id: number, b: { model?: string; note?: string; look?: string; passes?: number }) => req<GradeState & { passes: number }>('POST', `/api/shots/${id}/grade/ai-retouch`, b),
   presets: () => req<Preset[]>('GET', '/api/grade/presets'),

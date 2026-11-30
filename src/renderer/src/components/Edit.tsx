@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Shot } from '@shared/types'
 import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, lookOf, neutralFrom, prepare, sanitize, scaleLook, withLook, type Focus, type FocusRange, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
-import { api, desktop, type AiState, type Preset } from '../api'
+import { api, desktop, type AiState, type GradeJob, type Preset, type VideoState } from '../api'
 import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from '../grade/gl'
 import { Icon } from './Icon'
 import { Slider } from './edit/Slider'
@@ -15,6 +15,7 @@ import { DEFAULT_KIND, EditsPanel, SaveKind, type PresetKind } from './edit/Edit
 import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from './edit/Retouch'
 import { Bulk } from './edit/Bulk'
 import { MiniMap } from './edit/MiniMap'
+import { VideoBar } from './edit/VideoBar'
 import './Edit.css'
 import './edit/Editor.css'
 
@@ -142,6 +143,10 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [look, setLook] = useState(() => store.get(LOOK_KEY, DEFAULT_LOOK))
   const [consent, setConsent] = useState<null | { provider: string; resolve: (ok: boolean) => void }>(null)
   const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg')
+  /** Videos: the clip's state (frame shown, key frames) and a running export's progress. */
+  const [video, setVideo] = useState<VideoState | null>(null)
+  const [videoJob, setVideoJob] = useState<GradeJob | null>(null)
+  const [keysBusy, setKeysBusy] = useState(false)
   /** The top bar's Export menu (format, Save as, copy / paste settings, batch). */
   const [exportMenu, setExportMenu] = useState(false)
   const exportWrap = useRef<HTMLDivElement>(null)
@@ -244,6 +249,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setAiLooks([])
     setAiChips([])
     setShow(null)
+    setVideo(null)
     setZoom({ s: 1, x: 0, y: 0 })
     setHoverLook(null)
     setPresetName(null)
@@ -259,7 +265,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (shotId === null) return
     const ctl = new AbortController()
     const raw = !!shot?.files.some((f) => f.kind === 'raw')
-    setLoading(raw ? 'Developing RAW…' : 'Loading…')
+    const vid = !!shot?.files.some((f) => f.kind === 'video') && !shot?.files.some((f) => f.kind === 'raw' || f.kind === 'jpeg')
+    setLoading(raw ? 'Developing RAW…' : vid ? 'Reading the video…' : 'Loading…')
+    if (vid) api.video(shotId).then((v) => !ctl.signal.aborted && setVideo(v)).catch(() => undefined)
     Promise.all([api.working(shotId, ctl.signal).then(parseWorking), api.grade(shotId)])
       .then(([w, g]) => {
         if (ctl.signal.aborted) return
@@ -585,6 +593,86 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (store.get(CONSENT_KEY, '').split(',').includes(provider)) return Promise.resolve(true)
     return new Promise((resolve) => setConsent({ provider, resolve }))
   }
+  // ---- video: change the frame being edited (the grade is the clip's), key frames for the AI
+  const isVideo = !!shot?.files.some((f) => f.kind === 'video') && !shot?.files.some((f) => f.kind === 'raw' || f.kind === 'jpeg')
+  const seekVideo = async (t: number): Promise<void> => {
+    if (shotId === null) return
+    const id = shotId
+    try {
+      setVideo(await api.setVideo(id, { t }))
+      const w = parseWorking(await api.working(id))
+      if (idRef.current !== id) return
+      glRef.current?.setImage(w)
+      glImage.current = w
+      setWork(w)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    }
+  }
+  const setKeys = async (keys: number[]): Promise<void> => {
+    if (shotId !== null) setVideo(await api.setVideo(shotId, { keys }).catch(() => video))
+  }
+  const autoKeys = async (): Promise<VideoState | null> => {
+    if (shotId === null) return null
+    setKeysBusy(true)
+    try {
+      const v = await api.autoKeys(shotId)
+      setVideo(v)
+      return v
+    } catch (e) {
+      toast((e as Error).message, 'error')
+      return null
+    } finally {
+      setKeysBusy(false)
+    }
+  }
+  /** Before the AI looks at a video: make sure it sees several key frames, not just one. */
+  const ensureKeys = async (): Promise<void> => {
+    if (isVideo && (video?.keys.length ?? 0) < 2) await autoKeys()
+  }
+  const runVideoExport = async (): Promise<void> => {
+    if (shotId === null) return
+    clearTimeout(saveTimer.current)
+    try {
+      await api.saveGrade(shotId, recipeRef.current)
+      let j = await api.exportVideo(shotId)
+      setVideoJob(j)
+      while (j.status === 'running') {
+        await new Promise((r) => setTimeout(r, 800))
+        j = await api.gradeJob(j.id)
+        setVideoJob(j)
+      }
+      if (j.failed) toast(`Video export failed: ${j.errors[0] ?? ''}`, 'error')
+      else toast(`Saved ${j.paths[0]?.split(/[\\/]/).pop()} to Edited`)
+    } catch (e) {
+      toast(`Video export failed: ${(e as Error).message}`, 'error')
+    } finally {
+      setVideoJob(null)
+    }
+  }
+  /** The edit's colour as a .cube LUT: desktop Save dialog, or a download in a browser. */
+  const saveCube = async (): Promise<void> => {
+    if (!shot) return
+    const name = `${shot.name} look`
+    try {
+      if (desktop?.saveAs) {
+        const file = await desktop.saveAs(`${name}.cube`)
+        if (!file) return
+        const r = await api.saveCube({ recipe: recipeRef.current, name, file })
+        toast(`Saved ${r.path.split(/[\\/]/).pop()}`)
+        void desktop.reveal(r.path)
+        return
+      }
+      const text = await api.cubeText(recipeRef.current, name)
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
+      a.download = `${name}.cube`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    }
+  }
   const pickModel = async (): Promise<string | null> => {
     const m = ai?.models.find((x) => x.id === model) ?? ai?.models[0]
     if (!m || !(await askConsent(m.provider))) return null
@@ -595,6 +683,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (shotId === null) return
     const m = await pickModel()
     if (!m) return
+    await ensureKeys()
     const id = shotId, turnId = nextTurn.current++
     const beforeRc = recipeRef.current
     // Save what's on screen first so the AI starts from it.
@@ -661,6 +750,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (shotId === null) return
     const m = await pickModel()
     if (!m) return
+    await ensureKeys()
     const id = shotId
     setBusy('suggest')
     try {
@@ -676,6 +766,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (shotId === null) return
     const m = await pickModel()
     if (!m) return
+    await ensureKeys()
     const id = shotId
     setBusy('looks')
     try {
@@ -895,7 +986,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
 
   const dock = (
     <nav className="ed-dock" aria-label="Edit tools">
-      {TOOLS.map((t, i) => (
+      {TOOLS.filter((t) => !(isVideo && t.id === 'local')).map((t, i) => (
         <button key={t.id} className={`ed-tool ${tool === t.id ? 'on' : ''}`} onClick={() => setTool(tool === t.id ? null : t.id)} aria-pressed={tool === t.id} title={`${t.label}${mobile ? '' : ` (Alt+${i + 1})`}`}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
             <path d={t.icon} />
@@ -1022,6 +1113,28 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       )
     }
     if (t === 'local') return <RetouchPanel brush={brush} setBrush={setBrush} sampler={sampler} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} />
+    if (isVideo)
+      return (
+        <div className="ed-export">
+          <button className="tb primary ep-export ed-video-export" disabled={!work || !!videoJob} onClick={() => void runVideoExport()} title="Renders the whole clip with this edit into this session's Edited folder (MP4, H.264)">
+            {videoJob ? <><span className="spin dark" /> Exporting video {videoJob.done}%</> : 'Export video (MP4)'}
+          </button>
+          {videoJob && (
+            <div className="bk-job">
+              <div className="bk-bar"><span style={{ width: `${videoJob.done}%` }} /></div>
+              <button className="tb" onClick={() => void api.cancelGradeJob(videoJob.id)}>Stop</button>
+            </div>
+          )}
+          <p className="ep-foot-note">
+            Renders the whole clip into <b>{shot.session}/Edited</b> and syncs it. Video gets the colour, tone, look and Tonal focus, plus vignette and sharpening; glow, clarity and local edits are photo-only.
+          </p>
+          <button className="tb" onClick={() => void saveCube()} title="For Premiere, DaVinci Resolve, CapCut, Final Cut or a monitor">Save look as .cube LUT</button>
+          <div className="ed-export-row two">
+            <button className="tb" onClick={copySettings} title="Ctrl+Shift+C">Copy settings</button>
+            <button className="tb" onClick={pasteSettings} title="Ctrl+Shift+V">Paste settings</button>
+          </div>
+        </div>
+      )
     return (
       <div className="ed-export">
         <div className="ed-export-row">
@@ -1043,6 +1156,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           <button className="tb" onClick={copySettings} title="Ctrl+Shift+C">Copy settings</button>
           <button className="tb" onClick={pasteSettings} title="Ctrl+Shift+V">Paste settings</button>
         </div>
+        <button className="tb" onClick={() => void saveCube()} title="This edit's colour as a LUT, for video apps (Premiere, Resolve, CapCut) or a monitor">Save look as .cube LUT</button>
         <Bulk
           shot={shot}
           sessionShots={sessionShots}
@@ -1102,7 +1216,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         <div className="ed-top">
           <div className="ed-title">
             <b>{shot.name}</b>
-            <span className="badge chipx">{work ? (work.raw ? 'RAW' : 'JPEG') : '…'}</span>
+            <span className="badge chipx">{work ? (work.raw ? 'RAW' : isVideo ? 'VIDEO' : 'JPEG') : '…'}</span>
             {by && <span className={`ep-by ${meta?.by}`}>{by}</span>}
             {savedEdit && <span className="ep-saved" title={`${savedEdit.name} is in this session's Edited folder`}><Icon name="check" size={12} /> Exported</span>}
             {onFlag && (
@@ -1121,9 +1235,15 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             </button>
             <div className="ed-export-wrap" ref={exportWrap}>
               <div className="ed-export-split">
-                <button className="ed-export-go" disabled={!work || !!busy} onClick={() => void runExport()} title={`Export ${format === 'jpeg' ? 'JPEG' : '16-bit TIFF'} into this session's Edited folder (synced)`}>
-                  {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : <>Export <em>{format === 'jpeg' ? 'JPEG' : 'TIFF'}</em></>}
-                </button>
+                {isVideo ? (
+                  <button className="ed-export-go" disabled={!work || !!videoJob} onClick={() => void runVideoExport()} title="Render the whole clip with this edit into Edited (MP4)">
+                    {videoJob ? <><span className="spin dark" /> {videoJob.done}%</> : <>Export <em>MP4</em></>}
+                  </button>
+                ) : (
+                  <button className="ed-export-go" disabled={!work || !!busy} onClick={() => void runExport()} title={`Export ${format === 'jpeg' ? 'JPEG' : '16-bit TIFF'} into this session's Edited folder (synced)`}>
+                    {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : <>Export <em>{format === 'jpeg' ? 'JPEG' : 'TIFF'}</em></>}
+                  </button>
+                )}
                 <button className={`ed-export-more ${exportMenu ? 'on' : ''}`} onClick={() => setExportMenu((v) => !v)} aria-expanded={exportMenu} aria-label="Export options" title="Format, Save as, copy / paste settings, batch">
                   <Icon name="chevron" size={12} />
                 </button>
@@ -1131,12 +1251,17 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
               <AnimatePresence>
                 {exportMenu && (
                   <motion.div className="ed-export-menu" role="menu" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.12 }}>
-                    <div className="seg ed-export-fmt" role="radiogroup" aria-label="Export format">
+                    {!isVideo && <div className="seg ed-export-fmt" role="radiogroup" aria-label="Export format">
                       <button role="radio" aria-checked={format === 'jpeg'} className={format === 'jpeg' ? 'on' : ''} onClick={() => setFormat('jpeg')}>JPEG</button>
                       <button role="radio" aria-checked={format === 'tiff'} className={format === 'tiff' ? 'on' : ''} onClick={() => setFormat('tiff')} title="16-bit TIFF, for further editing">TIFF 16</button>
-                    </div>
-                    <button role="menuitem" disabled={!work || !!busy} onClick={() => (setExportMenu(false), void runSaveAs())}>
-                      {desktop ? 'Save as…' : 'Download'} <span className="ed-menu-note">{format === 'jpeg' ? 'JPEG' : 'TIFF'}, anywhere you choose</span>
+                    </div>}
+                    {!isVideo && (
+                      <button role="menuitem" disabled={!work || !!busy} onClick={() => (setExportMenu(false), void runSaveAs())}>
+                        {desktop ? 'Save as…' : 'Download'} <span className="ed-menu-note">{format === 'jpeg' ? 'JPEG' : 'TIFF'}, anywhere you choose</span>
+                      </button>
+                    )}
+                    <button role="menuitem" onClick={() => (setExportMenu(false), void saveCube())}>
+                      Save look as .cube <span className="ed-menu-note">LUT for video apps</span>
                     </button>
                     <div className="ed-menu-sep" />
                     <button role="menuitem" onClick={() => (setExportMenu(false), copySettings())}>Copy settings <span className="key">Ctrl+Shift+C</span></button>
@@ -1322,6 +1447,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             <div className="edit-hint">{tool === 'local' ? <>Hold <span className="key">\</span> to compare</> : mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}</div>
           )}
         </div>
+        {isVideo && video && <VideoBar video={video} onSeek={(t) => void seekVideo(t)} onKeys={(k) => void setKeys(k)} onAutoKeys={() => void autoKeys()} busy={keysBusy} />}
         <Assistant
           ref={aiBar}
           ai={ai}

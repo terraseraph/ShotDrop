@@ -318,3 +318,21 @@
 .ed-export-menu > button:disabled { opacity: 0.45; }
 .ed-menu-note { color: var(--faint); font-size: 11px; }
 .ed-menu-sep { height: 1px; margin: 4px 2px; background: var(--line); }
+
+/* ---- video: timeline + key frames under the preview ---- */
+.vb { display: grid; gap: 6px; padding: 8px 10px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); }
+.vb-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.vb-track { position: relative; flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; }
+.vb-track input { width: 100%; accent-color: var(--accent); }
+.vb-key { position: absolute; top: -4px; transform: translateX(-50%); width: 16px; height: 16px; border-radius: 4px; background: var(--accent); color: var(--accent-ink); font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.vb-btn { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--text-2); background: var(--panel-2); }
+.vb-btn:hover { color: #fff; }
+.vb-time { font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vb-keys { flex-wrap: wrap; }
+.vb-label { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; }
+.vb-chip { display: inline-flex; align-items: center; border-radius: 999px; background: var(--accent-dim); color: var(--accent); font-size: 11.5px; overflow: hidden; }
+.vb-chip > button { height: 22px; padding: 0 4px 0 9px; color: inherit; }
+.vb-chip > button + button { padding: 0 7px 0 2px; opacity: 0.7; }
+.vb-add { height: 24px; font-size: 11.5px; }
+.vb-note { font-size: 11px; color: var(--faint); }
+.ed-video-export { width: 100%; justify-content: center; height: 34px; }

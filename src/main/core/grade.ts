@@ -3,15 +3,17 @@
 import sharp from 'sharp'
 import { exiftool } from 'exiftool-vendored'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { dirname, extname, join, relative, sep } from 'node:path'
 import {
   BASE_JPEG, BASE_RAW, SIGMA_LARGE, SIGMA_SMALL, DB_EV, analyse, applyPixel, autoRecipe, finishPixel, localMods, lookOf, matchRecipe, planSpot, withLook, prepare, sanitize, snapSpot, spotPixel, srgbToLinear, strokeSvgs,
-  type Base, type GradeStats, type Mods, type Recipe, type RecipeMeta, type Sampler, type Spot, summarize } from '@shared/grade'
+  type Base, type GradeStats, type Mods, type Recipe, type RecipeMeta, type Sampler, type Spot, summarize, cubeLut } from '@shared/grade'
 import type { Library } from './library'
 import type { DB } from './db'
 import { decodeRawLinear } from './media'
+import { toolPath } from './bundled'
 import { AiGrader, DEFAULT_LOOK } from './ai-grade'
 
 /** Long edge of the working image the renderer grades live. */
@@ -19,7 +21,9 @@ const WORK_EDGE = 2048
 /** Binary working image: 'SDW1', u32 width, u32 height, u32 source (1 = RAW), then u16 LE linear RGB. */
 const MAGIC = 'SDW1'
 
-export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
+export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' | 'video' }
+/** A video being edited: its length and size, the frame shown in the editor, and the key frames the AI looks at. */
+export interface VideoState { duration: number; width: number; height: number; fps: number; t: number; keys: number[] }
 /** full: the whole edit (light, white balance, colour, effects; local edits only if chosen); otherwise only the look. */
 export interface Preset { id: number; name: string; recipe: Recipe; full?: boolean }
 /** A bulk job (apply a look to many photos, or export many), run one photo at a time in the background. */
@@ -62,13 +66,84 @@ export class GradeService {
     )`)
   }
 
-  private files(shotId: number): { raw?: string; jpeg?: string } {
+  private files(shotId: number): { raw?: string; jpeg?: string; video?: string } {
     const f = this.lib.files(shotId)
-    return { raw: f.find((x) => x.kind === 'raw')?.path, jpeg: f.find((x) => x.kind === 'jpeg')?.path }
+    return { raw: f.find((x) => x.kind === 'raw')?.path, jpeg: f.find((x) => x.kind === 'jpeg')?.path, video: f.find((x) => x.kind === 'video')?.path }
   }
 
-  source(shotId: number): 'raw' | 'jpeg' {
-    return this.files(shotId).raw ? 'raw' : 'jpeg'
+  source(shotId: number): 'raw' | 'jpeg' | 'video' {
+    const f = this.files(shotId)
+    return f.raw ? 'raw' : f.jpeg ? 'jpeg' : f.video ? 'video' : 'jpeg'
+  }
+
+  // ---- video: a frame stands in for the photo (as a JPEG would), so looks, sliders and AI work unchanged
+  private videoInfoCache = new Map<string, { duration: number; width: number; height: number; fps: number }>()
+  private videoT = new Map<number, number>()
+  private videoKeys = new Map<number, number[]>()
+
+  private async probe(src: string): Promise<{ duration: number; width: number; height: number; fps: number }> {
+    const hit = this.videoInfoCache.get(src)
+    if (hit) return hit
+    // ffmpeg -i with no output prints the stream info on stderr and exits 1.
+    const err: string = await new Promise((res) => execFile(toolPath('ffmpeg', 'ffmpeg'), ['-hide_banner', '-i', src], { timeout: 30_000 }, (_e, _o, se) => res(String(se))))
+    const d = err.match(/Duration:\s*(\d+):(\d+):([\d.]+)/)
+    const v = err.match(/Video:.*?(\d{2,5})x(\d{2,5})/)
+    const f = err.match(/([\d.]+)\s*fps/)
+    if (!d || !v) throw new Error('Could not read this video (is ffmpeg available?)')
+    const info = { duration: +d[1] * 3600 + +d[2] * 60 + +d[3], width: +v[1], height: +v[2], fps: f ? +f[1] : 30 }
+    // A rotated phone clip reports its stored size; ffmpeg rotates frames on decode.
+    if (/rotate\s*:\s*-?(90|270)|displaymatrix: rotation of -?(90|270)/.test(err)) [info.width, info.height] = [info.height, info.width]
+    this.videoInfoCache.set(src, info)
+    return info
+  }
+
+  async video(shotId: number): Promise<VideoState> {
+    const src = this.files(shotId).video
+    if (!src) throw new Error('Not a video')
+    const info = await this.probe(src)
+    return { ...info, t: this.videoT.get(shotId) ?? defaultFrame(info.duration), keys: this.videoKeys.get(shotId) ?? [] }
+  }
+
+  async setVideo(shotId: number, o: { t?: number; keys?: number[] }): Promise<VideoState> {
+    const v = await this.video(shotId)
+    const clampT = (t: number): number => Math.round(Math.min(Math.max(0, v.duration - 0.05), Math.max(0, t)) * 100) / 100
+    if (o.t !== undefined) this.videoT.set(shotId, clampT(o.t))
+    if (o.keys) this.videoKeys.set(shotId, [...new Set(o.keys.map(clampT))].sort((a, b) => a - b).slice(0, 6))
+    return this.video(shotId)
+  }
+
+  /** Key frames picked for the AI: scene changes (from the clip's keyframes, so it's quick), topped up evenly. */
+  async autoKeys(shotId: number): Promise<VideoState> {
+    const src = this.files(shotId).video
+    if (!src) throw new Error('Not a video')
+    const { duration } = await this.probe(src)
+    const err: string = await new Promise((res) =>
+      execFile(toolPath('ffmpeg', 'ffmpeg'), ['-hide_banner', '-skip_frame', 'nokey', '-i', src, '-an', '-vf', "select='gt(scene,0.25)',showinfo", '-f', 'null', '-'], { timeout: 90_000, maxBuffer: 32 * 1024 * 1024 }, (_e, _o, se) => res(String(se)))
+    )
+    const scenes = [...err.matchAll(/pts_time:([\d.]+)/g)].map((m) => +m[1]).filter((t) => t > 0.3 && t < duration - 0.3)
+    const want = 4
+    const picks: number[] = []
+    // Spread the picks across the scene changes, then fill gaps with evenly spaced frames.
+    if (scenes.length) for (let i = 0; i < Math.min(want, scenes.length); i++) picks.push(scenes[Math.floor(((i + 0.5) * scenes.length) / Math.min(want, scenes.length))])
+    for (const f of [0.12, 0.38, 0.62, 0.88]) {
+      if (picks.length >= want) break
+      const t = f * duration
+      if (picks.every((p) => Math.abs(p - t) > duration * 0.1)) picks.push(t)
+    }
+    return this.setVideo(shotId, { keys: picks })
+  }
+
+  /** One frame of a video as a JPEG (cached). */
+  private async videoFrame(src: string, t: number, maxEdge = 0): Promise<string> {
+    const key = `${src.replace(/[^\w]/g, '').slice(-60)}-${Math.round(t * 100)}-${maxEdge}`
+    const out = join(this.dir, `frame-${key}.jpg`)
+    if (existsSync(out)) return out
+    const vf = maxEdge ? ['-vf', `scale='min(${maxEdge},iw)':-2`] : []
+    await new Promise<void>((res, rej) =>
+      execFile(toolPath('ffmpeg', 'ffmpeg'), ['-v', 'error', '-y', '-ss', String(t), '-i', src, '-frames:v', '1', ...vf, '-q:v', '2', out], { timeout: 60_000 }, (e) => (e ? rej(e) : res()))
+    )
+    if (!existsSync(out)) throw new Error(`Could not read a frame at ${t.toFixed(1)} s`)
+    return out
   }
   base(shotId: number): Base {
     return this.source(shotId) === 'raw' ? BASE_RAW : BASE_JPEG
@@ -100,7 +175,8 @@ export class GradeService {
   working(shotId: number): Promise<string> {
     const shot = this.lib.get(shotId)
     if (!shot) return Promise.reject(new Error('Shot not found'))
-    const path = join(this.dir, `${shotId}-${shot.importedAt}-${shot.files.length}.work`)
+    const vt = this.files(shotId).video && !this.files(shotId).raw && !this.files(shotId).jpeg ? `-t${Math.round((this.videoT.get(shotId) ?? -1) * 100)}` : ''
+    const path = join(this.dir, `${shotId}-${shot.importedAt}-${shot.files.length}${vt}.work`)
     if (existsSync(path)) return Promise.resolve(path)
     let p = this.inflight.get(path)
     if (!p) {
@@ -111,7 +187,13 @@ export class GradeService {
   }
 
   private async makeWorking(shotId: number, path: string): Promise<string> {
-    const { raw, jpeg } = this.files(shotId)
+    const f = this.files(shotId)
+    const raw = f.raw
+    let jpeg = f.jpeg
+    if (!raw && !jpeg && f.video) {
+      const v = await this.video(shotId)
+      jpeg = await this.videoFrame(f.video, v.t)
+    }
     let w: number, h: number, lin: Float32Array
     if (raw) {
       const d = await decodeRawLinear(raw, true)
@@ -123,7 +205,7 @@ export class GradeService {
       h = info.height
       lin = new Float32Array(w * h * 3)
       for (let i = 0; i < lin.length; i++) lin[i] = lut[data[i]]
-    } else throw new Error('Nothing to edit: this shot has no RAW or JPEG')
+    } else throw new Error('Nothing to edit: this shot has no RAW, JPEG or video')
     const buf = Buffer.alloc(16 + lin.length * 2)
     buf.write(MAGIC, 0, 'latin1')
     buf.writeUInt32LE(w, 4)
@@ -168,6 +250,10 @@ export class GradeService {
 
   /** The photo at 1024px with all of `rc` applied, for a vision model; optionally a coordinate grid and tool outlines. */
   private async preview(shotId: number, rc: Recipe, o: { grid?: boolean; tools?: boolean } = {}): Promise<Buffer> {
+    if (this.source(shotId) === 'video') {
+      const v = await this.video(shotId)
+      if (v.keys.length > 1) return this.contactSheet(this.files(shotId).video!, v.keys, rc)
+    }
     const img = await this.readWorking(shotId)
     const k = Math.min(1, 1024 / Math.max(img.w, img.h))
     const w = Math.round(img.w * k), h = Math.round(img.h * k)
@@ -182,6 +268,113 @@ export class GradeService {
     let jpeg: Buffer = await sharp(out, { raw: { width: w, height: h, channels: 3 } }).jpeg({ quality: 85 }).toBuffer()
     if (o.grid || o.tools) jpeg = await annotate(jpeg, o.tools ? rc : null, !!o.grid)
     return jpeg
+  }
+
+  /** Up to four key frames of a video, each graded with `rc`, in one numbered image for the vision model. */
+  private async contactSheet(src: string, keys: number[], rc: Recipe): Promise<Buffer> {
+    const ts = keys.slice(0, 4), cols = ts.length > 2 ? 2 : ts.length, rows = Math.ceil(ts.length / cols)
+    const cells = await Promise.all(
+      ts.map(async (t) => {
+        const { data, info } = await sharp(await this.videoFrame(src, t, 960)).resize(512, 512, { fit: 'inside' }).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+        const lut = new Float32Array(256).map((_, i) => srgbToLinear(i / 255))
+        const out = await pipeline((i, c) => lut[data[i * 3 + c]], info.width, info.height, rc, BASE_JPEG, false)
+        return { buf: out, w: info.width, h: info.height, t }
+      })
+    )
+    const cw = Math.max(...cells.map((c) => c.w)), ch = Math.max(...cells.map((c) => c.h)), gap = 6
+    const W = cols * cw + (cols - 1) * gap, H = rows * ch + (rows - 1) * gap
+    const composites = cells.flatMap((c, i) => {
+      const left = (i % cols) * (cw + gap), top = Math.floor(i / cols) * (ch + gap)
+      const label = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="30"><rect width="120" height="30" rx="6" fill="rgba(0,0,0,0.6)"/><text x="10" y="21" font-family="sans-serif" font-size="16" font-weight="bold" fill="#fff">${i + 1} · ${fmtTime(c.t)}</text></svg>`
+      return [
+        { input: c.buf, raw: { width: c.w, height: c.h, channels: 3 as const }, left, top },
+        { input: Buffer.from(label), left: left + 8, top: top + 8 }
+      ]
+    })
+    return sharp({ create: { width: W, height: H, channels: 3, background: '#000' } }).composite(composites).jpeg({ quality: 85 }).toBuffer()
+  }
+
+  /** Video export: the edit's colour baked into a 3D LUT, plus vignette and sharpening, through ffmpeg into Edited. */
+  exportVideo(shotId: number): GradeJob {
+    const job: GradeJob = { id: this.nextJob++, kind: 'export', total: 100, done: 0, failed: 0, errors: [], status: 'running', paths: [] }
+    this.jobs.set(job.id, job)
+    void this.renderVideo(shotId, job)
+      .then((dest) => {
+        job.paths.push(dest)
+        job.done = 100
+        if (job.status === 'running') job.status = 'done'
+      })
+      .catch((e: Error) => {
+        job.failed = 1
+        job.errors.push(e.message.slice(0, 300))
+        if (job.status === 'running') job.status = 'done'
+      })
+      .finally(() => setTimeout(() => this.jobs.delete(job.id), 10 * 60_000).unref?.())
+    return job
+  }
+
+  private async renderVideo(shotId: number, job: GradeJob): Promise<string> {
+    const shot = this.lib.get(shotId)
+    const src = this.files(shotId).video
+    if (!shot || !src) throw new Error('Not a video')
+    const info = await this.probe(src)
+    const rc = this.get(shotId).recipe
+    const work = join(tmpdir(), 'shotdrop-video', randomUUID())
+    mkdirSync(work, { recursive: true })
+    const dir = join(dirname(src), EDITED_DIR)
+    mkdirSync(dir, { recursive: true })
+    const dest = join(dir, `${shot.name}_edit.mp4`)
+    const part = join(dir, `.${randomUUID().slice(0, 8)}-${shot.name}_edit.mp4`)
+    try {
+      writeFileSync(join(work, 'look.cube'), cubeLut(rc, 33, `${shot.name} edit`))
+      // Filter graph (relative file names: ffmpeg runs inside the work folder, so Windows paths never need escaping).
+      const chain = ['lut3d=file=look.cube:interp=tetrahedral']
+      if (rc.sharpen) chain.push(`unsharp=5:5:${((rc.sharpen / 100) * 1.2).toFixed(2)}:5:5:0`)
+      const inputs = ['-i', src]
+      let graph = `[0:v]${chain.join(',')}[g]`
+      let outLabel = '[g]'
+      const va = (rc.vignette?.amount ?? 0) / 100
+      if (va) {
+        // The vignette as a still mask at the video's size, multiplied in (darken) or screened in (lighten), like photos.
+        const vw = info.width, vh = info.height, mid = (rc.vignette?.midpoint ?? 50) / 100, fe = Math.max(0.05, (rc.vignette?.feather ?? 50) / 100)
+        const mask = Buffer.alloc(vw * vh)
+        for (let y = 0; y < vh; y++)
+          for (let x = 0; x < vw; x++) {
+            const dx = (x / vw - 0.5) * 2, dy = (y / vh - 0.5) * 2, rr = Math.sqrt((dx * dx + dy * dy) / 2)
+            const t = Math.min(1, Math.max(0, (rr - mid) / (Math.min(1.4, mid + fe) - mid))), e = t * t * (3 - 2 * t)
+            mask[y * vw + x] = Math.round(255 * (va < 0 ? 1 + va * e : va * e))
+          }
+        await sharp(mask, { raw: { width: vw, height: vh, channels: 1 } }).png().toFile(join(work, 'vignette.png'))
+        inputs.push('-loop', '1', '-i', 'vignette.png')
+        graph += `;[1:v]format=gbrp[m];[g]format=gbrp[gg];[gg][m]blend=all_mode=${va < 0 ? 'multiply' : 'screen'}:shortest=1[v]`
+        outLabel = '[v]'
+      }
+      graph += `;${outLabel}format=yuv420p[out]`
+      const args = ['-v', 'error', '-y', ...inputs, '-filter_complex', graph, '-map', '[out]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', part]
+      await new Promise<void>((res, rej) => {
+        const p = spawn(toolPath('ffmpeg', 'ffmpeg'), args, { cwd: work, windowsHide: true })
+        let err = ''
+        p.stderr.on('data', (d) => (err += String(d)).length > 4000 && (err = err.slice(-4000)))
+        p.stdout.on('data', (d) => {
+          const m = String(d).match(/out_time_us=(\d+)/g)
+          if (m && info.duration > 0) job.done = Math.min(99, Math.round((+m[m.length - 1].split('=')[1] / 1e6 / info.duration) * 100))
+          if (job.status === 'cancelled') p.kill()
+        })
+        p.on('error', rej)
+        p.on('close', (code) => (job.status === 'cancelled' ? rej(new Error('Stopped')) : code === 0 ? res() : rej(new Error(err.trim().split('\n').pop() || `ffmpeg exited ${code}`))))
+      })
+      renameSync(part, dest)
+    } finally {
+      rmSync(part, { force: true })
+      rmSync(work, { recursive: true, force: true })
+    }
+    this.registerEdit(shotId, dest)
+    return dest
+  }
+
+  /** A .cube LUT of a recipe's colour (for Premiere, Resolve, CapCut, monitors). */
+  cube(recipe: unknown, title: string): string {
+    return cubeLut(sanitize(recipe), 33, title)
   }
 
   /** Heal spots get a source that matches their surroundings and a colour match, from the working image. */
@@ -260,6 +453,7 @@ export class GradeService {
   /** AI edit: a whole-photo grade, then retouching (with review passes). One button for both. */
   async aiEdit(shotId: number, o: { model?: string; look?: string; note?: string; passes?: number }): Promise<GradeState & { passes: number }> {
     const g = await this.aiGrade(shotId, { model: o.model, look: o.look })
+    if (this.source(shotId) === 'video') return { ...g, passes: 1 }
     const r = await this.aiRetouch(shotId, { model: o.model, note: o.note, look: o.look, passes: o.passes })
     // One short line for the AI bar: the first sentence of each step's reason.
     const first = (t?: string): string | undefined => t?.match(/^.*?[.!?](\s|$)/)?.[0].trim() ?? t
@@ -403,6 +597,12 @@ export class GradeService {
     } finally {
       rmSync(part, { force: true })
     }
+    this.registerEdit(shotId, dest)
+    return dest
+  }
+
+  /** Records an exported edit beside its shot (the 'edit' file kind), so it shows and syncs with the original. */
+  private registerEdit(shotId: number, dest: string): void {
     const size = statSync(dest).size
     const have = this.lib.fileByPath(dest)
     if (have) {
@@ -420,7 +620,6 @@ export class GradeService {
       })
       this.hooks.editSaved(id, shotId, false)
     }
-    return dest
   }
 
   /** Save as: write the edit to a path the user picked (desktop app only). Not tracked or synced. */
@@ -656,4 +855,13 @@ async function annotate(jpeg: Buffer, tools: Recipe | null, grid: boolean): Prom
   })
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><g stroke="rgba(255,255,255,0.35)" stroke-width="1">${lines}</g>${shapes}<g font-family="sans-serif" font-size="12" fill="rgba(255,255,255,0.85)" stroke="rgba(0,0,0,0.6)" stroke-width="0.6" paint-order="stroke">${labels}</g></svg>`
   return sharp(jpeg).composite([{ input: Buffer.from(svg), top: 0, left: 0 }]).jpeg({ quality: 85 }).toBuffer()
+}
+
+/** The editor's first frame of a clip: a little way in (skips black fades), or the start of very short clips. */
+function defaultFrame(duration: number): number {
+  return duration > 4 ? Math.min(2, duration * 0.1) : 0
+}
+function fmtTime(t: number): string {
+  const m = Math.floor(t / 60), s = t - m * 60
+  return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}`
 }
