@@ -84,7 +84,7 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
   })
 
   /** AI retouch: vignette, radial adjustments, spot heals placed by coordinates. */
-  app.post('/api/shots/:id/grade/ai-retouch', { schema: { body: { type: 'object', properties: { model: { type: 'string' }, note: { type: 'string', maxLength: 600 }, look: { type: 'string', maxLength: 600 }, passes: { type: 'integer', minimum: 1, maximum: 3 } } } } }, async (req, reply) => {
+  app.post('/api/shots/:id/grade/ai-retouch', { schema: { body: { type: 'object', properties: { model: { type: 'string' }, note: { type: 'string', maxLength: 3000 }, look: { type: 'string', maxLength: 600 }, passes: { type: 'integer', minimum: 1, maximum: 3 } } } } }, async (req, reply) => {
     if (!exists(req, reply)) return reply
     try {
       return await core.grade.aiRetouch(id(req), (req.body ?? {}) as { model?: string; note?: string; look?: string; passes?: number })
@@ -94,7 +94,7 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
   })
 
   /** AI edit: grade + retouch in one go. */
-  app.post('/api/shots/:id/grade/ai-edit', { schema: { body: { type: 'object', properties: { model: { type: 'string' }, note: { type: 'string', maxLength: 600 }, look: { type: 'string', maxLength: 600 }, passes: { type: 'integer', minimum: 1, maximum: 3 } } } } }, async (req, reply) => {
+  app.post('/api/shots/:id/grade/ai-edit', { schema: { body: { type: 'object', properties: { model: { type: 'string' }, note: { type: 'string', maxLength: 3000 }, look: { type: 'string', maxLength: 600 }, passes: { type: 'integer', minimum: 1, maximum: 3 } } } } }, async (req, reply) => {
     if (!exists(req, reply)) return reply
     try {
       return await core.grade.aiEdit(id(req), (req.body ?? {}) as { model?: string; note?: string; look?: string; passes?: number })
@@ -104,7 +104,7 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
   })
 
   /** AI conversation turn: change the current edit as asked. */
-  app.post('/api/shots/:id/grade/ai-refine', { schema: { body: { type: 'object', required: ['note'], properties: { model: { type: 'string' }, note: { type: 'string', minLength: 1, maxLength: 600 }, look: { type: 'string', maxLength: 600 }, history: { type: 'array', items: { type: 'string', maxLength: 600 }, maxItems: 12 } } } } }, async (req, reply) => {
+  app.post('/api/shots/:id/grade/ai-refine', { schema: { body: { type: 'object', required: ['note'], properties: { model: { type: 'string' }, note: { type: 'string', minLength: 1, maxLength: 3000 }, look: { type: 'string', maxLength: 600 }, history: { type: 'array', items: { type: 'string', maxLength: 3000 }, maxItems: 12 } } } } }, async (req, reply) => {
     if (!exists(req, reply)) return reply
     try {
       return await core.grade.aiRefine(id(req), req.body as { model?: string; note: string; look?: string; history?: string[] })

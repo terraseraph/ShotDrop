@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { HSL_BANDS, type HslBand, type Recipe, type Wheel } from '@shared/grade'
+import { HSL_BANDS, HSL_CENTERS, type HslBand, type Recipe, type Wheel } from '@shared/grade'
 import { Icon } from '../Icon'
 import { Slider } from './Slider'
 import type { DialParam } from './Dial'
@@ -23,7 +23,13 @@ interface Props {
   onLocal: (s: NonNullable<Sel>) => void
   /** Save the current look as a preset (Looks > My looks). */
   onSavePreset: (name: string) => void
+  /** Label of the edit whose area the preview is showing, if any; toggle it. */
+  show: string | null
+  onShow: (s: { mode: number; hue: number; label: string } | null) => void
 }
+
+/** Which pixels a Light slider mostly works on (shader show modes). */
+const TONE_SHOW: Record<string, number> = { shadows: 2, highlights: 4, whites: 5, blacks: 6 }
 
 /** Every edit on the photo in one list: each one adjustable in place, removable with ×; local tools can be hidden. */
 export function EditsPanel(p: Props) {
@@ -51,8 +57,12 @@ export function EditsPanel(p: Props) {
   if (p.tone) look.push(<Row key="tone" title={`Colour · ${p.tone.name}`} onRemove={p.tone.onRemove} />)
   if (look.length) groups.push({ title: 'Look', rows: look })
 
+  const eye = (mode: number, hue: number, label: string) => ({
+    on: p.show === label,
+    toggle: () => p.onShow(p.show === label ? null : { mode, hue, label })
+  })
   const dial = (x: DialParam): ReactNode => (
-    <Row key={x.key} onRemove={() => x.onChange(x.reset ?? 0)} removeLabel={x.label}>
+    <Row key={x.key} onRemove={() => x.onChange(x.reset ?? 0)} removeLabel={x.label} eye={TONE_SHOW[x.key] ? eye(TONE_SHOW[x.key], 0, x.label.toLowerCase()) : undefined}>
       <Slider label={x.label} value={x.value} min={x.min} max={x.max} step={x.step} reset={x.reset} fmt={x.fmt} track={x.track} onChange={x.onChange} />
     </Row>
   )
@@ -64,7 +74,7 @@ export function EditsPanel(p: Props) {
     const v = r.hsl?.[b]
     if (!v || (!v.h && !v.s && !v.l)) continue
     colour.push(
-      <Row key={`hsl-${b}`} title={`Mixer · ${BAND[b]}`} onRemove={drop((n) => {
+      <Row key={`hsl-${b}`} title={`Mixer · ${BAND[b]}`} eye={eye(1, HSL_CENTERS[b], `${BAND[b].toLowerCase()} (mixer)`)} onRemove={drop((n) => {
         const h = { ...n.hsl }
         delete h[b]
         n.hsl = h
@@ -79,7 +89,7 @@ export function EditsPanel(p: Props) {
     const g = r.grade?.[w]
     if (!g?.sat) continue
     colour.push(
-      <Row key={`grade-${w}`} title={`Grade · ${w[0].toUpperCase()}${w.slice(1)}`} swatch={`hsl(${g.hue} 70% 55%)`} onRemove={drop((n) => {
+      <Row key={`grade-${w}`} title={`Grade · ${w[0].toUpperCase()}${w.slice(1)}`} swatch={`hsl(${g.hue} 70% 55%)`} eye={eye(w === 'shadows' ? 2 : w === 'midtones' ? 3 : 4, 0, `${w} (grade)`)} onRemove={drop((n) => {
         const gr = { ...n.grade }
         delete gr[w]
         n.grade = gr
@@ -188,9 +198,17 @@ export function EditsPanel(p: Props) {
 }
 
 /** One edit: optional title row, its controls, and × to remove it. */
-function Row(p: { title?: string; swatch?: string; removeLabel?: string; onRemove: () => void; children?: ReactNode }) {
+function Row(p: { title?: string; swatch?: string; removeLabel?: string; onRemove: () => void; children?: ReactNode; eye?: { on: boolean; toggle: () => void } }) {
   return (
-    <div className={`ae-row ${p.title ? '' : 'bare'}`}>
+    <div className={`ae-row ${p.title ? '' : 'bare'} ${p.eye ? 'has-eye' : ''} ${p.eye?.on ? 'showing' : ''}`}>
+      {p.eye && (
+        <button className={`rt-eye ae-eye ${p.eye.on ? 'on' : ''}`} onClick={p.eye.toggle} aria-pressed={p.eye.on} aria-label="Show what this affects" title={p.eye.on ? 'Stop showing' : 'Show what this affects on the photo'}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+            <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
+      )}
       {p.title && (
         <div className="ae-head">
           {p.swatch && <span className="ep-swatch ae-sw" style={{ background: p.swatch }} />}

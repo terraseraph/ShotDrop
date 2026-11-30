@@ -93,6 +93,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [beforeUrl, setBeforeUrl] = useState<string | null>(null)
   const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
   const [showHist, setShowHist] = useState(true)
+  /** Preview shows only what one edit touches (eye in the Edits panel): a mode for the shader, and its label. */
+  const [show, setShow] = useState<{ mode: number; hue: number; label: string } | null>(null)
   const [pinOutlines, setPinOutlines] = useState(() => store.get(PIN_KEY, '0') === '1')
   const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | 'suggest' | null>(null)
   const [tool, setToolState] = useState<Tool | null>(() => {
@@ -135,6 +137,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
 
   const setTool = (t: Tool | null): void => {
     setToolState(t)
+    if (t !== 'edits') setShow(null)
     store.set(TOOL_KEY, t ?? '')
     if (t !== 'local') setAdding(null)
   }
@@ -195,6 +198,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setMeta(null)
     setAiLooks([])
     setAiChips([])
+    setShow(null)
     setSel(null)
     setAdding(null)
     setBeforeUrl(null)
@@ -245,10 +249,12 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   // Draw on every change; the histogram follows a frame later so slider drags stay smooth.
   useEffect(() => {
     if (!work || !glRef.current) return
+    glRef.current.show = show ? [show.mode, show.hue] : [0, 0]
     glRef.current.draw(prepared)
+    if (show) return
     const t = setTimeout(() => glRef.current && setHist(glRef.current.histogram()), 120)
     return () => clearTimeout(t)
-  }, [prepared, work, maskVer, glGen])
+  }, [prepared, work, maskVer, glGen, show])
 
   // Dodge & burn: rasterise the strokes into the mask texture whenever they change.
   const strokesKey = JSON.stringify(recipe.strokes ?? [])
@@ -760,6 +766,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             setTool('local')
           }}
           onSavePreset={savePreset}
+          show={show?.label ?? null}
+          onShow={(s) => setShow(s)}
         />
       )
     }
@@ -898,6 +906,11 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             )}
           </AnimatePresence>
           {before && work && <span className="badge chipx edit-before">Before</span>}
+          {show && !before && (
+            <button className="badge chipx lit edit-showing" onPointerDown={(e) => e.stopPropagation()} onClick={() => setShow(null)} title="Stop showing">
+              Showing what {show.label} affects <Icon name="close" size={10} />
+            </button>
+          )}
           {hist && showHist && !before && !splitOn && <EditHistogram {...hist} />}
           {tool === 'local' && work && !before && !splitOn && (
             <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} brush={brush} sampler={sampler} auto={!pinOutlines} />

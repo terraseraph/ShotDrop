@@ -45,6 +45,10 @@ uniform float uVib;
 uniform float uSat;
 uniform vec3 uWheels[3];
 uniform float uBal;
+// "Show what this affects" (preview only): x = 0 off, 1 hue band (y = its centre), 2/3/4 shadows/midtones/highlights
+// (colour grade ranges), 5 whites, 6 blacks. The pixels it touches keep their colour, the rest goes dark grey.
+uniform vec4 uShow;
+float showW = 0.0;
 uniform vec4 uSpots[${(MAX_SPOTS * SPOT_STRIDE) / 4}];
 uniform int uSpotCount;
 uniform sampler2D uDB; // dodge (r) and burn (g) masks
@@ -82,6 +86,10 @@ vec3 grade(vec3 c, vec3 gm, float satMul) {
   if (uBandCount > 0 || uVib != 0.0 || uSat != 1.0 || satMul != 1.0) {
     vec3 hsl = rgbToHsl(c);
     float h = hsl.x, s = hsl.y, l = hsl.z, dh = 0.0, ds = 0.0, dl = 0.0;
+    if (uShow.x == 1.0) {
+      float w0 = max(0.0, 1.0 - hueDist(h, uShow.y) / 45.0);
+      showW = w0 * w0 * (3.0 - 2.0 * w0) * min(1.0, s * 2.0);
+    }
     for (int i = 0; i < 8; i++) {
       if (i >= uBandCount) break;
       float w = max(0.0, 1.0 - hueDist(h, uBands[i].x) / 45.0);
@@ -98,6 +106,11 @@ vec3 grade(vec3 c, vec3 gm, float satMul) {
   }
   float y = lum(c) - uBal;
   float ms = 1.0 - smoothstep(0.0, 0.5, y), mh = smoothstep(0.5, 1.0, y), mm = 1.0 - ms - mh;
+  if (uShow.x == 2.0) showW = ms;
+  else if (uShow.x == 3.0) showW = mm;
+  else if (uShow.x == 4.0) showW = mh;
+  else if (uShow.x == 5.0) showW = smoothstep(0.6, 0.95, y + uBal);
+  else if (uShow.x == 6.0) showW = 1.0 - smoothstep(0.05, 0.4, y + uBal);
   return clamp(c + uWheels[0] * ms + uWheels[1] * mm + uWheels[2] * mh, 0.0, 1.0);
 }
 
@@ -157,7 +170,9 @@ void main() {
     vec2 db = texture(uDB, vUv).rg;
     gm *= exp2(${DB_EV.toFixed(2)} * (db.r - db.g));
   }
-  outColor = vec4(clamp(grade(c, gm, satMul) + wash, 0.0, 1.0), 1.0);
+  vec3 o = clamp(grade(c, gm, satMul) + wash, 0.0, 1.0);
+  if (uShow.x > 0.0) o = mix(vec3(lum(o) * 0.22), o, clamp(showW, 0.0, 1.0));
+  outColor = vec4(o, 1.0);
 }`
 
 const FRAG_BLUR = `#version 300 es
@@ -289,6 +304,8 @@ export class GradeGL {
   private dbOn = false
   private targets: Record<'d' | 'bsTmp' | 'bs' | 'q' | 'blTmp' | 'bl', Target> | null = null
   private size = { w: 0, h: 0 }
+  /** "Show what this affects" mode for the preview (see uShow): [mode, hue]. */
+  show: [number, number] = [0, 0]
 
   constructor(readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { preserveDrawingBuffer: true, antialias: false })
@@ -447,6 +464,7 @@ export class GradeGL {
     gl.uniform1f(this.loc(g, 'uSat'), p.sat)
     gl.uniform3fv(this.loc(g, 'uWheels'), p.wheels)
     gl.uniform1f(this.loc(g, 'uBal'), p.balance)
+    gl.uniform4f(this.loc(g, 'uShow'), this.show[0], this.show[1], 0, 0)
     gl.uniform4fv(this.loc(g, 'uSpots'), p.spots)
     gl.uniform1i(this.loc(g, 'uSpotCount'), p.spotCount)
     gl.uniform1i(this.loc(g, 'uDBOn'), this.dbOn ? 1 : 0)
