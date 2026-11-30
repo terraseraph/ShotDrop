@@ -229,3 +229,22 @@ button.chipx.lit { color: var(--accent); }
 .mobile .toasts { bottom: calc(190px + env(safe-area-inset-bottom)); }
 .mobile .grid-scroll { padding: 8px max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left)); }
 .m-top .sess-acts .tb.icon { width: 40px; height: 40px; }
+
+/* ---- Edit filmstrip: multi-select ---- */
+.thumb-check { position: absolute; left: 5px; top: 5px; z-index: 2; width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center; background: rgba(0, 0, 0, 0.45); border: 1.5px solid rgba(255, 255, 255, 0.75); color: transparent; opacity: 0; transition: opacity 0.12s, background 0.12s; cursor: pointer; }
+.thumb:hover .thumb-check, .filmstrip.choosing .thumb-check { opacity: 1; }
+.thumb-check.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); opacity: 1; }
+.thumb.chosen { box-shadow: 0 0 0 2px var(--accent-line); }
+.thumb.chosen.selected { box-shadow: 0 0 0 2px var(--accent); }
+.thumb.chosen img { opacity: 0.82; }
+/* the bar above it: filters + actions for the ticked photos */
+.sb { flex: none; display: flex; align-items: center; gap: 12px; padding: 6px 14px 0; border-top: 1px solid var(--line); min-width: 0; }
+.sb + .filmstrip { border-top: 0; }
+.sb-filters > button { height: 26px; padding: 0 10px; font-size: 12px; }
+.sb-filters > button.on { background: var(--panel-3); color: #fff; }
+.sb-n { margin-left: 4px; color: var(--faint); font-size: 11px; }
+.sb-sel { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; }
+.sb-sel strong { color: var(--accent); margin-right: 4px; }
+.sb-sel .tb { height: 26px; font-size: 12px; }
+.sb-rej { color: var(--reject-text); }
+.sb-hint { margin-left: auto; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

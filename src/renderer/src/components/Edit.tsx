@@ -26,6 +26,10 @@ interface Props {
   onClose?: () => void
   /** The photos of this shot's session, for batch apply / export. */
   sessionShots?: Shot[]
+  /** Photos ticked in the filmstrip: Batch can apply the look to exactly these. */
+  chosenShots?: Shot[]
+  /** Pick / reject / clear this photo (the culling flag). */
+  onFlag?: (flag: -1 | 0 | 1) => void
 }
 
 const LOOK_KEY = 'shotdrop.edit.look'
@@ -76,7 +80,7 @@ const TINT_TRACK = 'linear-gradient(90deg,#4caf6a,#d8d8d8,#c255c9)'
  * time; the AI assistant is a separate panel over the photo that stays open alongside any sheet. Live GPU preview of a
  * linear working image; every change autosaves and can be undone.
  */
-export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionShots = [] }: Props) {
+export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionShots = [], chosenShots = [], onFlag }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const glRef = useRef<GradeGL | null>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -686,7 +690,12 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const by = meta?.by === 'ai' ? `AI · ${meta.model?.split('/').pop()}` : meta?.by === 'auto' ? 'Auto' : meta?.by === 'match' ? 'Matched' : meta ? 'Edited' : null
   const edited = Object.keys(recipe).some((k) => k !== 'reason')
 
-  if (!shot) return <div className={`ed ${mobile ? 'mobile' : ''}`} />
+  if (!shot)
+    return (
+      <div className={`ed ed-none ${mobile ? 'mobile' : ''}`}>
+        <p className="ed-none-t">No photo to edit here. Choose one in the filmstrip, or switch its filter back to All.</p>
+      </div>
+    )
   const savedEdit = shot.edits?.[0]
 
   const dock = (
@@ -805,6 +814,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         <Bulk
           shot={shot}
           sessionShots={sessionShots}
+          chosen={chosenShots}
           format={format}
           toast={toast}
           flush={async () => {
@@ -863,6 +873,12 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             <span className="badge chipx">{work ? (work.raw ? 'RAW' : 'JPEG') : '…'}</span>
             {by && <span className={`ep-by ${meta?.by}`}>{by}</span>}
             {savedEdit && <span className="ep-saved" title={`${savedEdit.name} is in this session's Edited folder`}><Icon name="check" size={12} /> Exported</span>}
+            {onFlag && (
+              <button className={`ed-pick ${shot.flag === 1 ? 'on' : ''} ${shot.flag === -1 ? 'rej' : ''}`} onClick={() => onFlag(shot.flag === 1 ? 0 : 1)} title={shot.flag === 1 ? 'Picked. Click to unpick (U)' : shot.flag === -1 ? 'Rejected. Click to pick instead (P)' : 'Pick this photo (P)'} aria-pressed={shot.flag === 1}>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+                {shot.flag === 1 ? 'Picked' : shot.flag === -1 ? 'Rejected' : 'Pick'}
+              </button>
+            )}
           </div>
           <div className="ed-top-actions">
             <button className="ed-mini" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">

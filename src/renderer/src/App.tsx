@@ -16,6 +16,7 @@ import { TransferStrip } from './components/TransferStrip'
 import { NavContext, TabBar, type TabId } from './components/TabBar'
 import { Loupe } from './components/Loupe'
 import { Filmstrip } from './components/Filmstrip'
+import { StripBar } from './components/edit/StripBar'
 import { Grid } from './components/Grid'
 import { SessionHeader } from './components/SessionHeader'
 import { SyncPage, MobileSync } from './components/SyncBoard'
@@ -55,8 +56,10 @@ function useMobile(): boolean {
 
 const LABEL_KEYS: Record<string, Label> = { '6': 'red', '7': 'yellow', '8': 'green', '9': 'blue' }
 
-function applyFilter(shots: Shot[], f: string, session: string, source: string, cull: Map<number, Cull>): Shot[] {
-  return shots.filter((s) => (!session || s.session === session) && (!source || s.source === source) && matchFilter(s, f, cull))
+function applyFilter(shots: Shot[], f: string, session: string, source: string, cull: Map<number, Cull>, edited?: Set<number>): Shot[] {
+  // 'edited' / 'unedited' are the Edit filmstrip's filters (has a saved edit or not).
+  const match = (s: Shot): boolean => (f === 'edited' ? !!edited?.has(s.id) : f === 'unedited' ? !edited?.has(s.id) : matchFilter(s, f, cull))
+  return shots.filter((s) => (!session || s.session === session) && (!source || s.source === source) && match(s))
 }
 
 export default function App() {
@@ -124,7 +127,17 @@ export default function App() {
   }, [view])
 
   const lib = useLibrary(onArrival)
-  const onEdited = useCallback((_id: number, _edited: boolean) => undefined, [])
+  /** Photos with a saved edit (the Edit filmstrip's Edited / Not edited filters). */
+  const [editedIds, setEditedIds] = useState<Set<number>>(new Set())
+  const onEdited = useCallback((id: number, edited: boolean) => {
+    setEditedIds((s) => {
+      if (s.has(id) === edited) return s
+      const n = new Set(s)
+      if (edited) n.add(id)
+      else n.delete(id)
+      return n
+    })
+  }, [])
   // Open on the newest session, like a day's shoot, rather than the whole library.
   const sessionInit = useRef(false)
   useEffect(() => {
@@ -140,7 +153,13 @@ export default function App() {
   const ratingSystem = useRatingSystem()
   useEffect(() => setFilter((f) => filterForSystem(f, ratingSystem === 'thumbs')), [ratingSystem])
   const cull = useMemo(() => analyze(lib.shots, cullUI.effective), [lib.shots, cullUI.effective])
-  const visible = useMemo(() => applyFilter(lib.shots, filter, session, source, cull), [lib.shots, filter, session, source, cull])
+  const visible = useMemo(() => applyFilter(lib.shots, filter, session, source, cull, editedIds), [lib.shots, filter, session, source, cull, editedIds])
+  const scoped = useMemo(() => applyFilter(lib.shots, 'all', session, source, cull), [lib.shots, session, source, cull])
+  useEffect(() => {
+    if (view === 'edit') api.edited().then((ids) => setEditedIds(new Set(ids))).catch(() => undefined)
+    // Edited / Not edited only exist in Edit: other views go back to everything.
+    else setFilter((f) => (f === 'edited' || f === 'unedited' ? 'all' : f))
+  }, [view])
   const inSession = useMemo(() => (session ? lib.shots.filter((s) => s.session === session) : lib.shots), [lib.shots, session])
   const index = visible.findIndex((s) => s.id === selectedId)
   const selected = index >= 0 ? visible[index] : null
@@ -363,8 +382,13 @@ export default function App() {
                 )
               ) : view === 'edit' ? (
                 <>
-                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} mobile={mobile} onClose={() => setView('loupe')} sessionShots={selected ? lib.shots.filter((s) => s.session === selected.session) : []} />
-                  {!mobile && <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} />}
+                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} mobile={mobile} onClose={() => setView('loupe')} sessionShots={selected ? lib.shots.filter((s) => s.session === selected.session) : []} chosenShots={chosen} onFlag={(flag) => patchSelected({ flag })} />
+                  {!mobile && (
+                    <>
+                      <StripBar shots={scoped} edited={editedIds} filter={filter} onFilter={setFilter} chosen={compareIds} onChosen={setCompareIds} shown={visible} onPatch={(ids, p) => void lib.patch(ids, p)} />
+                      <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} chosen={compareIds} onChosen={setCompareIds} />
+                    </>
+                  )}
                 </>
               ) : view === 'grid' ? (
                 <Grid

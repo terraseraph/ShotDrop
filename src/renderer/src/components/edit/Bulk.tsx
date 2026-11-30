@@ -4,7 +4,7 @@ import type { Shot } from '@shared/types'
 import { api, type GradeJob } from '../../api'
 import { Icon } from '../Icon'
 
-type Scope = 'set' | 'session' | 'picks'
+type Scope = 'chosen' | 'set' | 'session' | 'picks'
 
 /** Frames shot close together (no gap over 5 minutes) around `shot`: usually the same light and setup. */
 function sameSet(shot: Shot, all: Shot[]): Shot[] {
@@ -24,7 +24,7 @@ const isPhoto = (s: Shot): boolean => s.files.some((f) => f.kind === 'raw' || f.
  * Batch: apply this photo's edit to others (matched exposure and white balance, or the look alone), and export many.
  * Jobs run on the server one photo at a time; this polls their progress.
  */
-export function Bulk({ shot, sessionShots, format, toast, flush, onApplied }: { shot: Shot; sessionShots: Shot[]; format: 'jpeg' | 'tiff'; toast: (t: string, tone?: 'error' | 'info') => void; flush: () => Promise<void>; onApplied: () => void }) {
+export function Bulk({ shot, sessionShots, chosen = [], format, toast, flush, onApplied }: { shot: Shot; sessionShots: Shot[]; chosen?: Shot[]; format: 'jpeg' | 'tiff'; toast: (t: string, tone?: 'error' | 'info') => void; flush: () => Promise<void>; onApplied: () => void }) {
   const [open, setOpen] = useState(false)
   const [scope, setScope] = useState<Scope>('set')
   const [mode, setMode] = useState<'match' | 'look'>('match')
@@ -34,8 +34,13 @@ export function Bulk({ shot, sessionShots, format, toast, flush, onApplied }: { 
 
   const groups = useMemo(() => {
     const photos = sessionShots.filter(isPhoto)
-    return { set: sameSet(shot, photos), session: photos, picks: photos.filter((s) => s.flag === 1) } as Record<Scope, Shot[]>
-  }, [shot, sessionShots])
+    return { chosen: chosen.filter(isPhoto), set: sameSet(shot, photos), session: photos, picks: photos.filter((s) => s.flag === 1) } as Record<Scope, Shot[]>
+  }, [shot, sessionShots, chosen])
+  // Ticking photos in the filmstrip makes them the batch's target; clearing the ticks goes back to This set.
+  const hasChosen = groups.chosen.length > 0
+  useEffect(() => {
+    setScope((s) => (hasChosen ? 'chosen' : s === 'chosen' ? 'set' : s))
+  }, [hasChosen])
   const targets = groups[scope]
   const others = targets.filter((s) => s.id !== shot.id)
   const exportable = targets.filter((s) => edited.has(s.id))
@@ -67,7 +72,7 @@ export function Bulk({ shot, sessionShots, format, toast, flush, onApplied }: { 
   }
 
   const running = job?.status === 'running'
-  const label = (s: Scope): string => (s === 'set' ? 'This set' : s === 'session' ? 'Whole session' : 'Picks')
+  const label = (s: Scope): string => (s === 'chosen' ? 'Selected' : s === 'set' ? 'This set' : s === 'session' ? 'Whole session' : 'Picks')
 
   return (
     <div className="bk">
@@ -80,7 +85,7 @@ export function Bulk({ shot, sessionShots, format, toast, flush, onApplied }: { 
           <motion.div className="bk-panel" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
             <div className="bk-in">
               <div className="seg bk-scope" role="radiogroup" aria-label="Which photos">
-                {(['set', 'session', 'picks'] as const).map((s) => (
+                {((hasChosen ? ['chosen', 'set', 'session', 'picks'] : ['set', 'session', 'picks']) as Scope[]).map((s) => (
                   <button key={s} role="radio" aria-checked={scope === s} className={scope === s ? 'on' : ''} onClick={() => setScope(s)} title={s === 'set' ? 'Frames shot close together (no gap over 5 minutes)' : undefined}>
                     {label(s)} <span className="bk-n">{groups[s].length}</span>
                   </button>
