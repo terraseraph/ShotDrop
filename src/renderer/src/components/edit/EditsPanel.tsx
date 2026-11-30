@@ -21,8 +21,8 @@ interface Props {
   sel: Sel
   /** Select a local tool and open the Local sheet on it. */
   onLocal: (s: NonNullable<Sel>) => void
-  /** Save the current look as a preset (Looks > My looks). */
-  onSavePreset: (name: string) => void
+  /** Save a preset (Looks > My looks): the whole edit, or only the look. */
+  onSavePreset: (name: string, full: boolean) => void
   /** Label of the edit whose area the preview is showing, if any; toggle it. */
   show: string | null
   onShow: (s: { mode: number; hue: number; label: string } | null) => void
@@ -35,6 +35,7 @@ const TONE_SHOW: Record<string, number> = { shadows: 2, highlights: 4, whites: 5
 export function EditsPanel(p: Props) {
   const r = p.recipe
   const [naming, setNaming] = useState<string | null>(null)
+  const [saveFull, setSaveFull] = useState(true)
   const changed = (x: DialParam): boolean => x.value !== (x.reset ?? 0)
   const drop = (fn: (n: Recipe) => void) => (): void =>
     p.update((cur) => {
@@ -123,6 +124,15 @@ export function EditsPanel(p: Props) {
       )
     } else if (changed(x)) detail.push(dial(x))
   }
+  if (r.focus) {
+    const f = r.focus, set = (patchF: Partial<typeof f>): void => p.update((c) => (c.focus ? { ...c, focus: { ...c.focus, ...patchF } } : c))
+    detail.push(
+      <Row key="focus" title={`Tonal focus · ${f.range[0].toUpperCase()}${f.range.slice(1)}`} eye={eye({ shadows: 2, midtones: 3, highlights: 4 }[f.range], 0, `${f.range} (focus)`)} onRemove={drop((n) => delete n.focus)}>
+        <Slider label="Darken the rest" value={f.darken} min={0} max={100} reset={60} onChange={(v) => set({ darken: v })} />
+        <Slider label="Desaturate the rest" value={f.desat} min={0} max={100} reset={80} onChange={(v) => set({ desat: v })} />
+      </Row>
+    )
+  }
   if (detail.length) groups.push({ title: 'Detail & effects', rows: detail })
 
   // Local tools: shown, hidden, or removed here; clicking one opens it in the Local sheet.
@@ -169,7 +179,7 @@ export function EditsPanel(p: Props) {
     <div className="ae">
       <div className="ae-preset">
         {naming === null ? (
-          <button className="tb" onClick={() => setNaming('')} title="Save colour, tone and effects as a preset for any photo (not exposure, white balance or retouching). It appears in Looks > My looks.">
+          <button className="tb" onClick={() => setNaming('')} title="Save this edit as a preset (Looks > My looks): the whole edit, or only the look">
             <Icon name="plus" size={13} /> Save as preset
           </button>
         ) : (
@@ -177,10 +187,11 @@ export function EditsPanel(p: Props) {
             className="lk-save"
             onSubmit={(e) => {
               e.preventDefault()
-              if (naming.trim()) p.onSavePreset(naming.trim())
+              if (naming.trim()) p.onSavePreset(naming.trim(), saveFull)
               setNaming(null)
             }}
           >
+            <SaveKind full={saveFull} onFull={setSaveFull} />
             <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} placeholder="Name this preset" maxLength={40} aria-label="Preset name" />
             <button className="tb primary" type="submit" disabled={!naming.trim()}>Save</button>
             <button className="tb" type="button" onClick={() => setNaming(null)}>Cancel</button>
@@ -193,6 +204,21 @@ export function EditsPanel(p: Props) {
           <div className={g.title === 'Local' ? 'rt-list' : 'ae-rows'}>{g.rows}</div>
         </section>
       ))}
+    </div>
+  )
+}
+
+/** Preset kind: the whole edit (light, white balance, colour, effects, radials) or only the look (adapts to each photo). */
+export function SaveKind({ full, onFull }: { full: boolean; onFull: (f: boolean) => void }) {
+  return (
+    <div className="save-kind">
+      <div className="seg" role="radiogroup" aria-label="What the preset keeps">
+        <button type="button" role="radio" aria-checked={full} className={full ? 'on' : ''} onClick={() => onFull(true)}>Everything</button>
+        <button type="button" role="radio" aria-checked={!full} className={!full ? 'on' : ''} onClick={() => onFull(false)}>Look only</button>
+      </div>
+      <span className="save-kind-note">
+        {full ? 'Light, white balance, colour, effects and radials, exactly as now.' : 'Colour, tone and effects; each photo keeps its own exposure and white balance.'} Spot fixes and dodge & burn stay with this photo.
+      </span>
     </div>
   )
 }

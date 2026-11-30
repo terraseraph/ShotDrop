@@ -20,7 +20,8 @@ const WORK_EDGE = 2048
 const MAGIC = 'SDW1'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
-export interface Preset { id: number; name: string; recipe: Recipe }
+/** full: the whole edit (light, white balance, colour, effects, radials); otherwise only the look. */
+export interface Preset { id: number; name: string; recipe: Recipe; full?: boolean }
 /** A bulk job (apply a look to many photos, or export many), run one photo at a time in the background. */
 export interface GradeJob { id: number; kind: 'apply' | 'export'; total: number; done: number; failed: number; errors: string[]; status: 'running' | 'done' | 'cancelled'; paths: string[] }
 export interface GradeExport { format: 'jpeg' | 'tiff'; quality: number }
@@ -49,6 +50,11 @@ export class GradeService {
     mkdirSync(this.dir, { recursive: true })
     this.ai = new AiGrader(dataDir)
     db.exec(`CREATE TABLE IF NOT EXISTS grade_presets (id INTEGER PRIMARY KEY, name TEXT NOT NULL, recipe TEXT NOT NULL, created_at INTEGER NOT NULL)`)
+    try {
+      db.exec(`ALTER TABLE grade_presets ADD COLUMN full INTEGER NOT NULL DEFAULT 0`)
+    } catch {
+      /* already there */
+    }
     db.exec(`CREATE TABLE IF NOT EXISTS grade_chips (id INTEGER PRIMARY KEY, label TEXT NOT NULL, ask TEXT NOT NULL, created_at INTEGER NOT NULL)`)
     db.exec(`CREATE TABLE IF NOT EXISTS grades (
       shot_id INTEGER PRIMARY KEY REFERENCES shots(id) ON DELETE CASCADE,
@@ -334,16 +340,20 @@ export class GradeService {
 
   // ---- presets (the user's own looks) ----
   presets(): Preset[] {
-    return (this.db.prepare('SELECT id, name, recipe FROM grade_presets ORDER BY created_at').all() as { id: number; name: string; recipe: string }[]).map((r) => ({
+    return (this.db.prepare('SELECT id, name, recipe, full FROM grade_presets ORDER BY created_at').all() as { id: number; name: string; recipe: string; full: number }[]).map((r) => ({
       id: r.id,
       name: r.name,
+      full: !!r.full,
       recipe: sanitize(JSON.parse(r.recipe))
     }))
   }
-  addPreset(name: string, recipe: unknown): Preset {
-    const rc = lookOf(sanitize(recipe))
-    const id = Number(this.db.prepare('INSERT INTO grade_presets (name, recipe, created_at) VALUES (?, ?, ?)').run(name.trim().slice(0, 40) || 'My look', JSON.stringify(rc), Date.now()).lastInsertRowid)
-    return { id, name: name.trim().slice(0, 40) || 'My look', recipe: rc }
+  addPreset(name: string, recipe: unknown, full = false): Preset {
+    // Spot fixes and dodge & burn sit on one photo's marks: never part of a preset.
+    const { spots: _s, strokes: _k, reason: _r, ...whole } = sanitize(recipe)
+    const rc = full ? whole : lookOf(whole)
+    const nm = name.trim().slice(0, 40) || 'My look'
+    const id = Number(this.db.prepare('INSERT INTO grade_presets (name, recipe, created_at, full) VALUES (?, ?, ?, ?)').run(nm, JSON.stringify(rc), Date.now(), full ? 1 : 0).lastInsertRowid)
+    return { id, name: nm, recipe: rc, full }
   }
   deletePreset(id: number): void {
     this.db.prepare('DELETE FROM grade_presets WHERE id = ?').run(id)

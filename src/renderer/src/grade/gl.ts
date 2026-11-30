@@ -54,6 +54,8 @@ uniform float uBal;
 // The pixels it touches keep their colour, the rest goes dark grey.
 uniform vec4 uShow;
 float showW = 0.0;
+// Tonal focus (applyPixel in grade.ts): x = range kept (2/3/4 as uShow), y darken 0..1, z desat 0..1
+uniform vec3 uFocus;
 uniform vec4 uSpots[${(MAX_SPOTS * SPOT_STRIDE) / 4}];
 uniform int uSpotCount;
 uniform sampler2D uDB; // dodge (r) and burn (g) masks
@@ -116,7 +118,13 @@ vec3 grade(vec3 c, vec3 gm, float satMul) {
   else if (uShow.x == 4.0) showW = mh;
   else if (uShow.x == 5.0) showW = smoothstep(0.6, 0.95, y + uBal);
   else if (uShow.x == 6.0) showW = 1.0 - smoothstep(0.05, 0.4, y + uBal);
-  return clamp(c + uWheels[0] * ms + uWheels[1] * mm + uWheels[2] * mh, 0.0, 1.0);
+  vec3 g = clamp(c + uWheels[0] * ms + uWheels[1] * mm + uWheels[2] * mh, 0.0, 1.0);
+  if (uFocus.x > 0.0) {
+    float fw = uFocus.x == 2.0 ? ms : uFocus.x == 3.0 ? mm : mh;
+    vec3 t = mix(g, vec3(lum(g)), uFocus.z) * (1.0 - 0.78 * uFocus.y);
+    g = mix(t, g, fw);
+  }
+  return g;
 }
 
 void main() {
@@ -479,6 +487,7 @@ export class GradeGL {
     gl.uniform3fv(this.loc(g, 'uWheels'), p.wheels)
     gl.uniform1f(this.loc(g, 'uBal'), p.balance)
     gl.uniform4f(this.loc(g, 'uShow'), this.show[0], this.show[1], 0, 0)
+    gl.uniform3f(this.loc(g, 'uFocus'), p.focus[0], p.focus[1], p.focus[2])
     gl.uniform4fv(this.loc(g, 'uSpots'), p.spots)
     gl.uniform1i(this.loc(g, 'uSpotCount'), p.spotCount)
     gl.uniform1i(this.loc(g, 'uDBOn'), this.dbOn ? 1 : 0)

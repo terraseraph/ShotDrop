@@ -214,6 +214,7 @@ glow (0..100, bloom: bright areas bleed soft light; 20-50 for neon, dreamy or ci
 hsl per band (${HSL_BANDS.join(', ')}) {"h","s","l"} -100..100 (h 100 shifts that band's hue by about 50 degrees, e.g. green h 80 turns foliage teal, yellow h -60 pushes it orange); grade {"shadows"|"midtones"|"highlights": {"hue": 0-360, "sat": 0-100}, "balance": -100..100};
 vignette {"amount": -100..100 (negative darkens edges), "midpoint": 0..100, "feather": 0..100};
 curve: [[x,y], ...] 0..1 points (e.g. [[0,0.1],[1,0.95]] fades blacks for a film look).
+focus: {"range": "highlights", "darken": 0..100, "desat": 0..100} keeps the lit parts in colour and sinks the rest toward dark grey (dramatic low-key).
 Saturation -100 plus grade shadows/highlights in two hues gives a duotone.
 Make them genuinely different and flattering for skin. Reply with JSON only:
 {"looks": [{"name": "Two words", "description": "under 10 words", "recipe": {...}}, ...]}`
@@ -237,7 +238,7 @@ Recipe fields (omit a field to remove it):
 - exposure (EV -4..4), temp (-100 cool..100 warm), tint (-100 green..100 magenta), contrast, highlights, shadows, whites, blacks, vibrance, saturation (-100..100)
 - hsl: per band (${HSL_BANDS.join(', ')}) {"h","s","l"} -100..100 (h 100 = about 50 degrees of hue shift)
 - grade: {"shadows"|"midtones"|"highlights": {"hue": 0-360, "sat": 0-100}, "balance": -100..100}
-- sharpen (0..100), clarity (-100..100, negative softens skin), glow (0..100, bloom on bright areas; neon/dreamy looks), curve [[x,y],...] 0..1 points, vignette {"amount": -100..100, "midpoint": 0..100, "feather": 0..100}
+- sharpen (0..100), clarity (-100..100, negative softens skin), glow (0..100, bloom on bright areas; neon/dreamy looks), curve [[x,y],...] 0..1 points, focus {"range": "shadows"|"midtones"|"highlights", "darken": 0..100, "desat": 0..100} (keep that tonal range, darken and desaturate the rest: a low-key, lit-only look), vignette {"amount": -100..100, "midpoint": 0..100, "feather": 0..100}
 - local: radial adjustments [{"x","y" centre 0..1, "r" radius 0.02..1 of the long edge, "feather" 0..100, "invert": true for outside, "exposure" -3..3, "temp", "tint", "saturation", "clarity" (-100..100), "blur" 0..100, "hue" 0-360 + "colour" 0..100 (colour wash), "label", "e" 1..6 + "a" degrees for an oval}]
 - spots: [{"x","y","r" 0.004..0.05, "mode": "fill" for flat areas | "heal" for textured, "e" 1..6 and "a" degrees for an oval}] (positions snap onto the nearest mark)
 - strokes: dodge (+) / burn (-) brush strokes [{"pts": [[x,y],...], "r" 0.005..0.1, "amount" -60..60, "soft" 0..100}]

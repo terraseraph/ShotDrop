@@ -259,3 +259,22 @@
 .edit-canvas.picking, .edit-canvas.picking * { cursor: crosshair !important; }
 .edit-canvas.picking .rt-overlay { pointer-events: none; }
 .edit-picking { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 4; white-space: nowrap; }
+
+/* ---- Tonal focus (Detail & effects) ---- */
+.tf { display: grid; gap: 8px; margin: 14px 14px 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.tf-h { display: flex; align-items: center; font-size: 12.5px; font-weight: 600; color: var(--text); }
+.tf-range { display: grid; grid-template-columns: repeat(4, 1fr); }
+.tf-range > button { font-size: 12px; height: 28px; }
+.tf-range > button.on { background: var(--panel-3); color: #fff; }
+.tf-note { margin: 0; font-size: 11.5px; color: var(--faint); }
+.edit-showing { display: inline-flex; gap: 6px; align-items: center; }
+.edit-showing .badge { cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.keep-look { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+/* ---- presets: Everything / Look only ---- */
+.lk-save { grid-template-columns: 1fr auto auto; }
+.save-kind { grid-column: 1 / -1; display: grid; gap: 4px; }
+.save-kind .seg { display: grid; grid-template-columns: 1fr 1fr; }
+.save-kind .seg > button { height: 26px; font-size: 12px; }
+.save-kind .seg > button.on { background: var(--panel-3); color: #fff; }
+.save-kind-note { font-size: 11px; color: var(--faint); }
+.lk-full { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, 0.6); color: var(--accent); font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; }

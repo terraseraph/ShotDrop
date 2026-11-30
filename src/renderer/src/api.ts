@@ -5,7 +5,7 @@ import type { LibraryMeta } from '@shared/remote'
 import type { Recipe, RecipeMeta } from '@shared/grade'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
-export interface Preset { id: number; name: string; recipe: Recipe }
+export interface Preset { id: number; name: string; recipe: Recipe; full?: boolean }
 export interface GradeJob { id: number; kind: 'apply' | 'export'; total: number; done: number; failed: number; errors: string[]; status: 'running' | 'done' | 'cancelled'; paths: string[] }
 export interface AiModel { id: string; provider: 'anthropic' | 'nous'; model: string; label: string }
 export interface AiState { providers: Record<'anthropic' | 'nous', { configured: boolean; fromEnv: boolean }>; models: AiModel[] }
@@ -193,7 +193,7 @@ export const api = {
   cancelGradeJob: (jid: number) => req<{ ok: boolean }>('POST', `/api/grade/jobs/${jid}/cancel`),
   aiRetouch: (id: number, b: { model?: string; note?: string; look?: string; passes?: number }) => req<GradeState & { passes: number }>('POST', `/api/shots/${id}/grade/ai-retouch`, b),
   presets: () => req<Preset[]>('GET', '/api/grade/presets'),
-  addPreset: (name: string, recipe: Recipe) => req<Preset>('POST', '/api/grade/presets', { name, recipe }),
+  addPreset: (name: string, recipe: Recipe, full = false) => req<Preset>('POST', '/api/grade/presets', { name, recipe, full }),
   deletePreset: (pid: number) => req<{ ok: boolean }>('DELETE', `/api/grade/presets/${pid}`),
   chips: () => req<{ id: number; label: string; ask: string }[]>('GET', '/api/grade/chips'),
   addChip: (label: string, ask: string) => req<{ id: number; label: string; ask: string }>('POST', '/api/grade/chips', { label, ask }),

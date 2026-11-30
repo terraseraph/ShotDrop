@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Shot } from '@shared/types'
-import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, lookOf, neutralFrom, prepare, sanitize, scaleLook, withLook, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
+import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, lookOf, neutralFrom, prepare, sanitize, scaleLook, withLook, type Focus, type FocusRange, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
 import { api, desktop, type AiState, type Preset } from '../api'
 import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from '../grade/gl'
 import { Icon } from './Icon'
@@ -152,7 +152,12 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setViewState(v)
     store.set(VIEW_KEY, v)
   }
+  /** A full preset (the whole edit) is applied: no strength slider; taking it off restores the edit from before it. */
+  const [appliedFull, setAppliedFull] = useState(false)
+  const beforePreset = useRef<Recipe | null>(null)
   const resetLook = (r: Recipe): void => {
+    setAppliedFull(false)
+    beforePreset.current = null
     setWb({ temp: r.temp ?? 0, tint: r.tint ?? 0 })
     setLookShift({ temp: 0, tint: 0 })
     setTone(TONES[0])
@@ -406,6 +411,16 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const setHsl = (b: HslBand, ch: 'h' | 's' | 'l', v: number): void => update((r) => ({ ...r, hsl: { ...r.hsl, [b]: { ...r.hsl?.[b], [ch]: v } } }))
   const setWheel = (w: 'shadows' | 'midtones' | 'highlights', p: Partial<Wheel>): void =>
     update((r) => ({ ...r, grade: { ...r.grade, [w]: { hue: 30, sat: 0, ...r.grade?.[w], ...p } } }))
+  const setFocus = (f: Partial<Focus> | null): void =>
+    update((r) => {
+      if (!f) {
+        const n = { ...r }
+        delete n.focus
+        return n
+      }
+      return { ...r, focus: { range: 'highlights', darken: 60, desat: 80, ...r.focus, ...f } }
+    })
+  const FOCUS_MODE: Record<FocusRange, number> = { shadows: 2, midtones: 3, highlights: 4 }
   const setVignette = (p: Partial<{ amount: number; midpoint: number; feather: number }>): void =>
     update((r) => ({ ...r, vignette: { amount: r.vignette?.amount ?? 0, midpoint: r.vignette?.midpoint ?? 50, feather: r.vignette?.feather ?? 50, ...p } }))
   /** Eye toggles: show what an edit affects (shader show modes; labels are shared with the Edits panel). */
@@ -450,7 +465,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     looks: (applied && applied !== 'natural' ? 1 : 0) + (tone.id !== TONES[0].id ? 1 : 0),
     light: params.light.filter((x) => x.value !== (x.reset ?? 0)).length,
     colour: params.colour.filter((x) => x.value !== 0).length + Object.keys(recipe.hsl ?? {}).length + Object.keys(recipe.grade ?? {}).length,
-    detail: (recipe.sharpen ? 1 : 0) + (recipe.clarity ? 1 : 0) + (recipe.glow ? 1 : 0) + (recipe.vignette?.amount ? 1 : 0),
+    detail: (recipe.sharpen ? 1 : 0) + (recipe.clarity ? 1 : 0) + (recipe.glow ? 1 : 0) + (recipe.vignette?.amount ? 1 : 0) + (recipe.focus ? 1 : 0),
     local: (recipe.local?.length ?? 0) + (recipe.spots?.length ?? 0) + (recipe.strokes?.length ?? 0),
     edits: 0,
     export: 0
@@ -466,7 +481,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       const n = { ...r }
       if (t === 'light') for (const k of ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'] as const) delete n[k]
       if (t === 'colour') for (const k of ['temp', 'tint', 'vibrance', 'saturation', 'hsl', 'grade'] as const) delete n[k]
-      if (t === 'detail') for (const k of ['sharpen', 'clarity', 'glow', 'vignette'] as const) delete n[k]
+      if (t === 'detail') for (const k of ['sharpen', 'clarity', 'glow', 'vignette', 'focus'] as const) delete n[k]
       if (t === 'local') for (const k of ['local', 'spots', 'strokes'] as const) delete n[k]
       return n
     })
@@ -480,8 +495,34 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     return { ...s, temp: (s.temp ?? 0) + t.temp, tint: (s.tint ?? 0) + t.tint }
   }
   /** Clicking a look applies it; clicking the applied look again takes it off (back to Natural, keeping the colour). */
-  const applyLook = (id: string, l: Recipe): void => {
+  const applyLook = (id: string, l: Recipe, full = false): void => {
     const off = applied === id
+    if (full && !off) {
+      // The whole edit: light, white balance, colour, effects, radials. This photo's spot fixes and dodge & burn stay.
+      if (!appliedFull) beforePreset.current = recipeRef.current
+      setApplied(id)
+      setAppliedFull(true)
+      setLookRec({})
+      setStrength(100)
+      setLookShift({ temp: 0, tint: 0 })
+      setTone(TONES[0])
+      setWb({ temp: l.temp ?? 0, tint: l.tint ?? 0 })
+      update((r) => sanitize({ ...l, spots: r.spots, strokes: r.strokes }))
+      return
+    }
+    if (off && appliedFull) {
+      const b = beforePreset.current
+      beforePreset.current = null
+      setApplied(null)
+      setAppliedFull(false)
+      if (b) {
+        setWb({ temp: b.temp ?? 0, tint: b.tint ?? 0 })
+        update((r) => sanitize({ ...b, spots: r.spots, strokes: r.strokes }))
+      }
+      return
+    }
+    setAppliedFull(false)
+    beforePreset.current = null
     const next = off ? {} : l
     setApplied(off ? null : id)
     setLookRec(next)
@@ -562,14 +603,21 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       setBusy(null)
     }
   }
-  const savePreset = (name: string): void =>
+  const savePreset = (name: string, full: boolean): void =>
     void api
-      .addPreset(name, recipe)
+      .addPreset(name, recipe, full)
       .then((p) => {
         setPresets((l) => [...l, p])
         setApplied(`preset-${p.id}`)
-        setLookRec(p.recipe)
-        toast(`Saved "${p.name}" to Looks › My looks`)
+        if (full) {
+          setAppliedFull(true)
+          beforePreset.current = null
+          setLookRec({})
+        } else {
+          setAppliedFull(false)
+          setLookRec(p.recipe)
+        }
+        toast(`Saved "${p.name}" to Looks › My looks${full ? ' (the whole edit)' : ''}`)
       })
       .catch((e) => toast((e as Error).message, 'error'))
   const runSuggest = async (): Promise<void> => {
@@ -777,6 +825,31 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
               ))}
             </div>
           )}
+          {t === 'detail' && (
+            <section className="tf">
+              <div className="tf-h">
+                <span>Tonal focus</span>
+                {recipe.focus && <Eye eye={eyeFor(FOCUS_MODE[recipe.focus.range], 0, `${recipe.focus.range} (focus)`)} className="sl-eye" />}
+              </div>
+              <div className="seg tf-range" role="radiogroup" aria-label="Tonal range to keep">
+                {(['off', 'shadows', 'midtones', 'highlights'] as const).map((r) => {
+                  const on = r === 'off' ? !recipe.focus : recipe.focus?.range === r
+                  return (
+                    <button key={r} role="radio" aria-checked={on} className={on ? 'on' : ''} onClick={() => setFocus(r === 'off' ? null : { range: r })}>
+                      {r === 'off' ? 'Off' : r[0].toUpperCase() + r.slice(1)}
+                    </button>
+                  )
+                })}
+              </div>
+              {recipe.focus && (
+                <div className="ed-sliders tf-sliders">
+                  <Slider label="Darken the rest" value={recipe.focus.darken} min={0} max={100} reset={60} onChange={(v) => setFocus({ darken: v })} />
+                  <Slider label="Desaturate the rest" value={recipe.focus.desat} min={0} max={100} reset={80} onChange={(v) => setFocus({ desat: v })} />
+                </div>
+              )}
+              <p className="tf-note">Keeps one tonal range in full colour and sinks the rest toward dark grey. Highlights gives a lit-only, low-key look.</p>
+            </section>
+          )}
           {t === 'colour' && (
             <>
               <Group title="Colour mixer" count={Object.keys(recipe.hsl ?? {}).length}>
@@ -810,7 +883,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           onTone={(x) => applyTone(x)}
           onApply={applyLook}
           strength={strength}
-          onStrength={applyStrength}
+          onStrength={appliedFull ? undefined : applyStrength}
           onSuggest={(t) => void runLooks(t)}
           onSave={savePreset}
           onDelete={(pid) => void api.deletePreset(pid).then(() => setPresets((l) => l.filter((x) => x.id !== pid)))}
@@ -825,7 +898,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           recipe={recipe}
           update={update}
           params={params}
-          look={lookName ? { name: lookName, onRemove: () => applyLook(applied!, lookRec), strength, onStrength: applyStrength } : null}
+          look={lookName ? { name: lookName, onRemove: () => applyLook(applied!, lookRec, appliedFull), strength: appliedFull ? undefined : strength, onStrength: appliedFull ? undefined : applyStrength } : null}
           tone={tone.id !== TONES[0].id ? { name: tone.name, onRemove: () => applyTone(TONES[0], true) } : null}
           setHsl={setHsl}
           setWheel={setWheel}
@@ -992,9 +1065,25 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             </span>
           )}
           {show && !before && (
-            <button className="badge chipx lit edit-showing" onPointerDown={(e) => e.stopPropagation()} onClick={() => setShow(null)} title="Stop showing">
-              Showing what {show.label} affects <Icon name="close" size={10} />
-            </button>
+            <div className="edit-showing" onPointerDown={(e) => e.stopPropagation()}>
+              <button className="badge chipx lit" onClick={() => setShow(null)} title="Stop showing">
+                Showing what {show.label} affects <Icon name="close" size={10} />
+              </button>
+              {show.mode >= 2 && show.mode <= 4 && (
+                <button
+                  className="badge chipx keep-look"
+                  title="Turn this view into a real effect (Detail & effects › Tonal focus) you can soften"
+                  onClick={() => {
+                    const range = (['shadows', 'midtones', 'highlights'] as const)[show.mode - 2]
+                    update((r) => ({ ...r, focus: { range, darken: 100, desat: 100 } }))
+                    setShow(null)
+                    toast(`Added Tonal focus on the ${range}: soften it in Detail & effects`)
+                  }}
+                >
+                  Keep this look
+                </button>
+              )}
+            </div>
           )}
           {hist && showHist && !before && !splitOn && <EditHistogram {...hist} />}
           {tool === 'local' && work && !before && !splitOn && (

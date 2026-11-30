@@ -34,6 +34,8 @@ export interface Recipe {
   clarity?: number // -100..100, local (midtone) contrast; negative softens
   glow?: number // 0..100, bloom: bright areas bleed soft light (neon, dreamy)
   vignette?: Vignette
+  /** Tonal focus: keep one tonal range (e.g. the highlights) and darken / desaturate everything else. */
+  focus?: Focus
   // Local tools, positions normalised to the photo as shown (x 0 left .. 1 right, y 0 top .. 1 bottom).
   local?: Radial[]
   spots?: Spot[]
@@ -90,6 +92,9 @@ export const MAX_LOCAL = 12
 export const MAX_SPOTS = 24
 
 /** Where a recipe came from, for the UI ("AI · claude-haiku-5-5"). */
+export type FocusRange = 'shadows' | 'midtones' | 'highlights'
+export interface Focus { range: FocusRange; darken: number; desat: number } // darken / desat 0..100
+
 export interface RecipeMeta { by: 'user' | 'auto' | 'ai' | 'match'; model?: string; at: number }
 
 export const SLIDERS = ['exposure', 'temp', 'tint', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'vibrance', 'saturation'] as const
@@ -138,6 +143,10 @@ export function sanitize(r: unknown): Recipe {
   set('sharpen', num(x.sharpen, 0, 100))
   set('clarity', num(x.clarity, -100, 100))
   set('glow', num(x.glow, 0, 100))
+  if (x.focus && typeof x.focus === 'object' && ['shadows', 'midtones', 'highlights'].includes(x.focus.range)) {
+    const darken = num(x.focus.darken, 0, 100) ?? 0, desat = num(x.focus.desat, 0, 100) ?? 0
+    if (darken || desat) out.focus = { range: x.focus.range, darken, desat }
+  }
   if (x.vignette && typeof x.vignette === 'object') {
     const amount = num(x.vignette.amount, -100, 100)
     if (amount) out.vignette = { amount, midpoint: num(x.vignette.midpoint, 0, 100) ?? 50, feather: num(x.vignette.feather, 0, 100) ?? 50 }
@@ -239,6 +248,7 @@ export function scaleLook(look: Recipe, k: number): Recipe {
     out.grade = { shadows: w(look.grade.shadows), midtones: w(look.grade.midtones), highlights: w(look.grade.highlights), balance: n(look.grade.balance) }
   }
   if (look.vignette) out.vignette = { ...look.vignette, amount: look.vignette.amount * k }
+  if (look.focus) out.focus = { ...look.focus, darken: look.focus.darken * k, desat: look.focus.desat * k }
   if (look.curve) out.curve = look.curve.map(([x, y]) => [x, x + (y - x) * k] as [number, number])
   return out
 }
@@ -383,6 +393,8 @@ export interface Prepared {
   vib: number
   sat: number
   wheels: Float32Array // 3 x rgb: shadows, midtones, highlights
+  /** Tonal focus: range kept (0 off, 2 shadows, 3 midtones, 4 highlights; the shader's show modes), darken 0..1, desat 0..1. */
+  focus: [number, number, number]
   balance: number
   /** Radials, LOCAL_STRIDE floats each (4 vec4s): x, y, r, feather(0..1) | invert(0/1), exposure(EV), temp, saturation |
    *  clarity, blur, tint, stretch | colour wash r, g, b offsets (luminance-neutral, already scaled), angle (radians). */
@@ -439,6 +451,7 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
     vib: (rc.vibrance ?? 0) / 100,
     sat: 1 + (rc.saturation ?? 0) / 100,
     wheels,
+    focus: rc.focus ? [{ shadows: 2, midtones: 3, highlights: 4 }[rc.focus.range], rc.focus.darken / 100, rc.focus.desat / 100] : [0, 0, 0],
     balance: ((rc.grade?.balance ?? 0) / 100) * 0.25,
     locals,
     localCount: ls.length,
@@ -819,9 +832,21 @@ export function applyPixel(p: Prepared, r: number, g: number, b: number, out: Fl
   const y = lum(r, g, b) - p.balance
   const ms = 1 - smooth(0, 0.5, y), mh = smooth(0.5, 1, y), mm = 1 - ms - mh
   const w = p.wheels, wa = m?.wash
-  out[o] = clamp01(r + w[0] * ms + w[3] * mm + w[6] * mh + (wa ? wa[0] : 0))
-  out[o + 1] = clamp01(g + w[1] * ms + w[4] * mm + w[7] * mh + (wa ? wa[1] : 0))
-  out[o + 2] = clamp01(b + w[2] * ms + w[5] * mm + w[8] * mh + (wa ? wa[2] : 0))
+  r = clamp01(r + w[0] * ms + w[3] * mm + w[6] * mh)
+  g = clamp01(g + w[1] * ms + w[4] * mm + w[7] * mh)
+  b = clamp01(b + w[2] * ms + w[5] * mm + w[8] * mh)
+  const fm = p.focus[0]
+  if (fm) {
+    // Tonal focus: outside the kept range, toward grey (desat) and darker (darken); 100/100 = the eye preview.
+    const fw = fm === 2 ? ms : fm === 3 ? mm : mh, l = lum(r, g, b), d = p.focus[2], k = 1 - 0.78 * p.focus[1]
+    const tr = (r + (l - r) * d) * k, tg = (g + (l - g) * d) * k, tb = (b + (l - b) * d) * k
+    r = tr + (r - tr) * fw
+    g = tg + (g - tg) * fw
+    b = tb + (b - tb) * fw
+  }
+  out[o] = clamp01(r + (wa ? wa[0] : 0))
+  out[o + 1] = clamp01(g + (wa ? wa[1] : 0))
+  out[o + 2] = clamp01(b + (wa ? wa[2] : 0))
 }
 
 function rgbToHslInto(r: number, g: number, b: number, o: Float64Array): void {
@@ -944,6 +969,7 @@ export function summarize(rc: Recipe): string[] {
   if (wheels.length) out.push(`Colour grade: ${wheels.join(', ')}`)
   if (rc.curve) out.push('Tone curve')
   if (rc.vignette?.amount) out.push(`Vignette ${sg(rc.vignette.amount)}`)
+  if (rc.focus) out.push(`Tonal focus: ${rc.focus.range} (darken ${Math.round(rc.focus.darken)}, desaturate ${Math.round(rc.focus.desat)})`)
   const n = (k: number, one: string, many: string): void => { if (k) out.push(`${k} ${k === 1 ? one : many}`) }
   n(rc.local?.length ?? 0, 'radial adjustment', 'radial adjustments')
   n(rc.spots?.length ?? 0, 'spot fix', 'spot fixes')

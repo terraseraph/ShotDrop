@@ -132,9 +132,9 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
 
   // ---- the user's own looks ----
   app.get('/api/grade/presets', async () => core.grade.presets())
-  app.post('/api/grade/presets', { schema: { body: { type: 'object', required: ['name', 'recipe'], properties: { name: { type: 'string', maxLength: 60 }, recipe: { type: 'object' } } } } }, async (req) => {
-    const b = req.body as { name: string; recipe: unknown }
-    return core.grade.addPreset(b.name, b.recipe)
+  app.post('/api/grade/presets', { schema: { body: { type: 'object', required: ['name', 'recipe'], properties: { name: { type: 'string', maxLength: 60 }, recipe: { type: 'object' }, full: { type: 'boolean' } } } } }, async (req) => {
+    const b = req.body as { name: string; recipe: unknown; full?: boolean }
+    return core.grade.addPreset(b.name, b.recipe, !!b.full)
   })
   app.delete('/api/grade/presets/:pid', async (req) => {
     core.grade.deletePreset(Number((req.params as { pid: string }).pid))

@@ -6,6 +6,7 @@ import type { Preset } from '../../api'
 import { GradeGL, shrinkWorking, type Working } from '../../grade/gl'
 import { Icon } from '../Icon'
 import { Slider } from './Slider'
+import { SaveKind } from './EditsPanel'
 
 export interface AiLook { name: string; description: string; recipe: Recipe }
 export interface WB { temp: number; tint: number }
@@ -24,18 +25,18 @@ interface Props {
   aiLooks: AiLook[]
   aiBusy: boolean
   aiReady: boolean
-  onApply: (id: string, look: Recipe) => void
+  onApply: (id: string, look: Recipe, full?: boolean) => void
   onTone: (t: Tone) => void
   /** AI looks for this photo, optionally in a style ("cyberpunk", "80s film"). */
   onSuggest: (theme?: string) => void
-  onSave: (name: string) => void
+  onSave: (name: string, full: boolean) => void
   onDelete: (id: number) => void
   /** Strength of the applied look, 0..100 (shown while a look is applied). */
   strength?: number
   onStrength?: (v: number) => void
 }
 
-interface Card { id: string; name: string; sub?: string; recipe: Recipe; presetId?: number; swatch?: string }
+interface Card { id: string; name: string; sub?: string; recipe: Recipe; presetId?: number; swatch?: string; full?: boolean }
 
 const THUMB = 240
 
@@ -43,6 +44,7 @@ const THUMB = 240
 export function LooksPanel(p: Props) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
   const [naming, setNaming] = useState<string | null>(null)
+  const [saveFull, setSaveFull] = useState(true)
   const [theme, setTheme] = useState('')
   const glRef = useRef<{ gl: GradeGL; canvas: HTMLCanvasElement } | null>(null)
   const small = useMemo(() => (p.work ? shrinkWorking(p.work, THUMB) : null), [p.work])
@@ -55,10 +57,10 @@ export function LooksPanel(p: Props) {
   const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
   const colour = byGroup('colour'), bold = byGroup('bold'), soft = byGroup('soft'), mono = byGroup('mono')
-  const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id }))
+  const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id, full: x.full, sub: x.full ? 'The whole edit' : undefined }))
   const tones: Card[] = TONES.map((t) => ({ id: `tone-${t.id}`, name: t.name, recipe: toneRecipe(t), swatch: t.swatch }))
   const looks = [...ai, ...colour, ...bold, ...soft, ...mono, ...mine]
-  const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: lookRecipe(c.recipe) }))]
+  const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: c.full ? sanitize({ ...c.recipe, spots: p.recipe.spots, strokes: p.recipe.strokes }) : lookRecipe(c.recipe) }))]
   const key = JSON.stringify(renders.map((r) => [r.id, r.recipe]))
 
   useEffect(() => () => {
@@ -110,7 +112,7 @@ export function LooksPanel(p: Props) {
           <button
             key={c.id}
             className={`lk-card ${on ? 'on' : ''}`}
-            onClick={() => (c.id.startsWith('tone-') ? p.onTone(TONES.find((t) => `tone-${t.id}` === c.id)!) : p.onApply(c.id, c.recipe))}
+            onClick={() => (c.id.startsWith('tone-') ? p.onTone(TONES.find((t) => `tone-${t.id}` === c.id)!) : p.onApply(c.id, c.recipe, c.full))}
             title={c.sub}
           >
             <span className="lk-img">
@@ -118,6 +120,7 @@ export function LooksPanel(p: Props) {
               {c.swatch && <span className="lk-swatch" style={{ background: c.swatch }} />}
             </span>
             <span className="lk-name">{c.name}</span>
+            {c.full && <span className="lk-full" title="The whole edit: light, white balance, colour, effects, radials">ALL</span>}
             {c.presetId !== undefined && (
               <span
                 className="lk-del"
@@ -197,7 +200,7 @@ export function LooksPanel(p: Props) {
         <div className="lk-h">
           <span>My looks</span>
           {naming === null && (
-            <button className="tb" onClick={() => setNaming('')} title="Save the current look (not exposure, white balance or retouching) as a preset">
+            <button className="tb" onClick={() => setNaming('')} title="Save this edit as a preset: the whole edit, or only the look">
               <Icon name="plus" size={13} /> Save current
             </button>
           )}
@@ -211,10 +214,11 @@ export function LooksPanel(p: Props) {
               exit={{ height: 0, opacity: 0 }}
               onSubmit={(e) => {
                 e.preventDefault()
-                if (naming.trim()) p.onSave(naming.trim())
+                if (naming.trim()) p.onSave(naming.trim(), saveFull)
                 setNaming(null)
               }}
             >
+              <SaveKind full={saveFull} onFull={setSaveFull} />
               <input autoFocus value={naming} onChange={(e) => setNaming(e.target.value)} placeholder="Name this look" maxLength={40} aria-label="Preset name" />
               <button className="tb primary" type="submit" disabled={!naming.trim()}>Save</button>
               <button className="tb" type="button" onClick={() => setNaming(null)}>Cancel</button>
