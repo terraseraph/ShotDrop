@@ -201,11 +201,11 @@ export class GradeService {
   }
 
   /** AI looks: named styles suited to this photo, for the gallery. Nothing is saved. */
-  async aiLooks(shotId: number, o: { model?: string }): Promise<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }> {
+  async aiLooks(shotId: number, o: { model?: string; theme?: string }): Promise<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }> {
     if (!this.lib.get(shotId)) throw new Error('Shot not found')
     const current = this.get(shotId).recipe
     const jpeg = await this.preview(shotId, current)
-    return this.ai.looks({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, source: this.source(shotId) })
+    return this.ai.looks({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, source: this.source(shotId), theme: o.theme?.trim().slice(0, 80) || undefined })
   }
 
   /**

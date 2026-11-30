@@ -67,7 +67,7 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
   app.post('/api/shots/:id/grade/ai-looks', { schema: { body: { type: 'object', properties: { model: { type: 'string' } } } } }, async (req, reply) => {
     if (!exists(req, reply)) return reply
     try {
-      return await core.grade.aiLooks(id(req), (req.body ?? {}) as { model?: string })
+      return await core.grade.aiLooks(id(req), (req.body ?? {}) as { model?: string; theme?: string })
     } catch (e) {
       return fail(reply, e)
     }

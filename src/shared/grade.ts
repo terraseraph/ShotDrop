@@ -32,6 +32,7 @@ export interface Recipe {
   // Detail and effects (need neighbouring pixels: blur passes on the GPU, sharp's blur on export).
   sharpen?: number // 0..100, fine detail
   clarity?: number // -100..100, local (midtone) contrast; negative softens
+  glow?: number // 0..100, bloom: bright areas bleed soft light (neon, dreamy)
   vignette?: Vignette
   // Local tools, positions normalised to the photo as shown (x 0 left .. 1 right, y 0 top .. 1 bottom).
   local?: Radial[]
@@ -129,6 +130,7 @@ export function sanitize(r: unknown): Recipe {
   }
   set('sharpen', num(x.sharpen, 0, 100))
   set('clarity', num(x.clarity, -100, 100))
+  set('glow', num(x.glow, 0, 100))
   if (x.vignette && typeof x.vignette === 'object') {
     const amount = num(x.vignette.amount, -100, 100)
     if (amount) out.vignette = { amount, midpoint: num(x.vignette.midpoint, 0, 100) ?? 50, feather: num(x.vignette.feather, 0, 100) ?? 50 }
@@ -211,7 +213,7 @@ export function scaleLook(look: Recipe, k: number): Recipe {
   if (k >= 0.999) return look
   const n = (v: number | undefined): number | undefined => (v === undefined ? undefined : v * k)
   const out: Recipe = { ...look }
-  for (const key of ['exposure', 'temp', 'tint', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'vibrance', 'saturation', 'sharpen', 'clarity'] as const) out[key] = n(look[key])
+  for (const key of ['exposure', 'temp', 'tint', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'vibrance', 'saturation', 'sharpen', 'clarity', 'glow'] as const) out[key] = n(look[key])
   if (look.hsl) out.hsl = Object.fromEntries(Object.entries(look.hsl).map(([b, v]) => [b, { h: n(v?.h), s: n(v?.s), l: n(v?.l) }]))
   if (look.grade) {
     const w = (x: Wheel | undefined): Wheel | undefined => (x ? { hue: x.hue, sat: x.sat * k } : undefined)
@@ -375,6 +377,7 @@ export interface Prepared {
   vignette: [number, number, number] // amount -1..1, midpoint 0..1, feather 0..1
   /** Any blur-based step (sharpen, clarity, local clarity or blur): needs the detail passes. */
   detail: boolean
+  glow: number // 0..1
   /** CPU-only cache, filled on first applyPixel. */
   linLut?: Float32Array
 }
@@ -408,7 +411,7 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
   const sp = (rc.spots ?? []).filter((x) => !x.off)
   sp.forEach((p, i) => spots.set([p.x, p.y, p.r, p.mode === 'fill' ? 1 : 0, p.sx, p.sy, 0, 0, ...(p.g ?? [1, 1, 1]), 0], i * SPOT_STRIDE))
   const v = rc.vignette
-  const detail = !!rc.sharpen || !!rc.clarity || ls.some((l) => l.clarity || l.blur)
+  const detail = !!rc.sharpen || !!rc.clarity || !!rc.glow || ls.some((l) => l.clarity || l.blur)
   return {
     gains: [gr * ev, gg * ev, gb * ev],
     toneLut,
@@ -425,7 +428,8 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
     sharpen: (rc.sharpen ?? 0) / 100,
     clarity: (rc.clarity ?? 0) / 100,
     vignette: v ? [v.amount / 100, (v.midpoint ?? 50) / 100, (v.feather ?? 50) / 100] : [0, 0.5, 0.5],
-    detail
+    detail,
+    glow: (rc.glow ?? 0) / 100
   }
 }
 
@@ -692,7 +696,7 @@ export function strokeSvgs(strokes: Stroke[] | undefined, W: number, H: number):
   return { dodge: svg(1), burn: svg(-1) }
 }
 
-/** Detail (sharpen, clarity, local blur) from the blurred copies, then the vignette. `bs`/`bl` may be null without detail. */
+/** Detail (sharpen, clarity, local blur, glow) from the blurred copies, then the vignette. `bs`/`bl` may be null without detail. */
 export function finishPixel(p: Prepared, nx: number, ny: number, d: Float32Array, bs: Float32Array | null, bl: Float32Array | null, m: Mods): void {
   let r = d[0], g = d[1], b = d[2]
   if (bs && bl) {
@@ -705,6 +709,13 @@ export function finishPixel(p: Prepared, nx: number, ny: number, d: Float32Array
       r += (bl[0] - r) * m.blur
       g += (bl[1] - g) * m.blur
       b += (bl[2] - b) * m.blur
+    }
+    if (p.glow > 0) {
+      // Bloom: screen the large blur back in, weighted to its bright parts, so highlights bleed soft light.
+      const k = p.glow * smooth(0.45, 0.95, lum(bl[0], bl[1], bl[2])) * 0.9
+      r = 1 - (1 - r) * (1 - clamp01(bl[0]) * k)
+      g = 1 - (1 - g) * (1 - clamp01(bl[1]) * k)
+      b = 1 - (1 - b) * (1 - clamp01(bl[2]) * k)
     }
   }
   const va = p.vignette[0]
@@ -761,7 +772,7 @@ export function applyPixel(p: Prepared, r: number, g: number, b: number, out: Fl
       ds += p.bands[i * 4 + 2] * ww
       dl += p.bands[i * 4 + 3] * ww
     }
-    h += dh * 0.3
+    h += dh * 0.5
     s *= 1 + ds / 100
     l = clamp01(l + (dl / 100) * 0.25 * Math.min(1, s * 2) * (1 - Math.abs(2 * l - 1)))
     const skin = Math.max(0, 1 - hueDist(h, 25) / 35)

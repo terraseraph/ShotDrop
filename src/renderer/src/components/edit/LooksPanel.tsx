@@ -26,7 +26,8 @@ interface Props {
   aiReady: boolean
   onApply: (id: string, look: Recipe) => void
   onTone: (t: Tone) => void
-  onSuggest: () => void
+  /** AI looks for this photo, optionally in a style ("cyberpunk", "80s film"). */
+  onSuggest: (theme?: string) => void
   onSave: (name: string) => void
   onDelete: (id: number) => void
   /** Strength of the applied look, 0..100 (shown while a look is applied). */
@@ -42,6 +43,7 @@ const THUMB = 240
 export function LooksPanel(p: Props) {
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
   const [naming, setNaming] = useState<string | null>(null)
+  const [theme, setTheme] = useState('')
   const glRef = useRef<{ gl: GradeGL; canvas: HTMLCanvasElement } | null>(null)
   const small = useMemo(() => (p.work ? shrinkWorking(p.work, THUMB) : null), [p.work])
   const tone = TONES.find((t) => t.id === p.tone) ?? TONES[0]
@@ -52,10 +54,10 @@ export function LooksPanel(p: Props) {
 
   const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
-  const colour = byGroup('colour'), soft = byGroup('soft'), mono = byGroup('mono')
+  const colour = byGroup('colour'), bold = byGroup('bold'), soft = byGroup('soft'), mono = byGroup('mono')
   const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id }))
   const tones: Card[] = TONES.map((t) => ({ id: `tone-${t.id}`, name: t.name, recipe: toneRecipe(t), swatch: t.swatch }))
-  const looks = [...ai, ...colour, ...soft, ...mono, ...mine]
+  const looks = [...ai, ...colour, ...bold, ...soft, ...mono, ...mine]
   const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: lookRecipe(c.recipe) }))]
   const key = JSON.stringify(renders.map((r) => [r.id, r.recipe]))
 
@@ -147,11 +149,23 @@ export function LooksPanel(p: Props) {
       <section className="lk-sec">
         <div className="lk-h">
           <span>Suggested for this photo</span>
-          <button className="tb lk-suggest" disabled={!p.aiReady || p.aiBusy} onClick={p.onSuggest} title="AI suggests looks that suit this photo">
+          <button className="tb lk-suggest" disabled={!p.aiReady || p.aiBusy} onClick={() => p.onSuggest(theme.trim() || undefined)} title="AI suggests looks that suit this photo">
             {p.aiBusy ? <span className="spin" /> : <Icon name="refresh" size={13} />} {ai.length ? 'More' : 'Suggest'}
           </button>
         </div>
-        {ai.length ? grid(ai) : <p className="lk-empty">{p.aiReady ? 'Let AI suggest a few looks, including colour, that would suit this photo.' : 'Add an AI key under Adjust to get suggestions.'}</p>}
+        {p.aiReady && (
+          <form
+            className="lk-theme"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (theme.trim() && !p.aiBusy) p.onSuggest(theme.trim())
+            }}
+          >
+            <input value={theme} onChange={(e) => setTheme(e.target.value)} placeholder="Any style? neon, cyberpunk, 80s film…" maxLength={80} aria-label="Look style" />
+            <button className="tb" type="submit" disabled={!theme.trim() || p.aiBusy}>Design</button>
+          </form>
+        )}
+        {ai.length ? grid(ai) : <p className="lk-empty">{p.aiReady ? 'Let AI suggest looks that suit this photo, or type a style and it will design looks in that style.' : 'Add an AI key in the AI bar settings to get suggestions.'}</p>}
       </section>
 
       <section className="lk-sec">
@@ -162,6 +176,11 @@ export function LooksPanel(p: Props) {
       <section className="lk-sec">
         <div className="lk-h"><span>Colourful</span></div>
         {grid(colour)}
+      </section>
+
+      <section className="lk-sec">
+        <div className="lk-h"><span>Bold &amp; stylised</span><span className="lk-note">neon, cyberpunk, false colour</span></div>
+        {grid(bold)}
       </section>
 
       <section className="lk-sec">

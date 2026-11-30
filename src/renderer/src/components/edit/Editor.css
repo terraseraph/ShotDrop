@@ -66,9 +66,10 @@
 .dl-needle { position: absolute; left: 50%; top: 4px; bottom: 4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--accent); box-shadow: 0 0 0 3px rgba(242, 177, 52, 0.12); }
 
 /* ---- looks as carousels ---- */
-.lk.rows .lk-grid { display: grid; grid-auto-flow: column; grid-auto-columns: 120px; grid-template-columns: none; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 6px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
-.lk.rows .lk-grid > * { scroll-snap-align: start; }
-.lk.rows .lk-grid.tones { grid-auto-columns: 86px; }
+/* looks wrap to the sheet's width (no sideways scrolling) */
+.lk.rows .lk-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+.lk.rows .lk-grid.tones { grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); }
+.ed-sheet-b { overflow-x: hidden; }
 .lk-strength { padding-top: 2px; }
 
 /* ---- layer list eye ---- */
@@ -182,3 +183,8 @@
 .ed.mobile .ab-pop { max-height: 40dvh; }
 .ab-undone { font-style: normal; color: var(--faint); margin-right: 2px; }
 .ab-last-t:has(.ab-undone) { color: var(--faint); }
+
+/* AI looks in a chosen style */
+.lk-theme { display: flex; gap: 6px; margin: 0 0 10px; }
+.lk-theme input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel-2); color: inherit; font: inherit; font-size: 12.5px; }
+.lk-theme input:focus { outline: none; border-color: var(--accent-line); }

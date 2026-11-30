@@ -16,7 +16,7 @@ interface Props {
   turns: Turn[]
   busy: boolean
   ready: boolean
-  /** Send a request. `full` = a fresh grade + retouch ("Make it look great"); otherwise change the current edit. */
+  /** Send a request. `full` = a fresh grade + retouch (Auto edit); otherwise change the current edit. */
   onAsk: (text: string, full: boolean, passes: number) => void
   onAuto: () => void
   onUndo: (id: number) => void
@@ -26,7 +26,7 @@ interface Props {
 
 export interface AssistantHandle { focus: () => void }
 
-const CHIPS = ['Warmer skin', 'Darker background', 'Fix the marks', 'Softer skin', 'More colour', 'More mood', 'Brighter']
+const CHIPS = ['Warmer skin', 'Darker background', 'Fix the marks', 'Softer skin', 'More colour', 'More mood', 'Brighter', 'Cyberpunk', 'Neon glow', 'Vintage film']
 const PASSES_KEY = 'shotdrop.edit.passes'
 
 /**
@@ -76,7 +76,7 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
   const send = (t: string, full = false): void => {
     const v = t.trim()
     if (!v && !full) return
-    p.onAsk(v || 'Make it look great', full, passes)
+    p.onAsk(v || 'Auto edit', full, passes)
     setText('')
     setPop('none')
     setHideLast(null)
@@ -109,9 +109,9 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
               <>
                 <div className="ab-chips">
                   <button className="ab-chip primary" disabled={!p.ready || p.busy || none} onClick={() => send('', true)} title="A full grade and retouch, with review passes">
-                    <Sparkle /> Make it look great
+                    <Sparkle /> Auto edit
                   </button>
-                  <button className="ab-chip" disabled={!p.ready || p.busy} onClick={() => { setPop('none'); p.onAuto() }} title="Quick fix without AI">Auto</button>
+                  <button className="ab-chip" disabled={!p.ready || p.busy} onClick={() => { setPop('none'); p.onAuto() }} title="Colour cast and exposure, without AI">Quick fix</button>
                   {CHIPS.map((c) => (
                     <button key={c} className="ab-chip" disabled={!p.ready || p.busy || none} onClick={() => send(c)}>{c}</button>
                   ))}
@@ -153,7 +153,7 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
                   <textarea value={p.look} onChange={(e) => p.onLook(e.target.value)} rows={2} maxLength={600} />
                 </label>
                 <label>
-                  <span>Review passes for “Make it look great”</span>
+                  <span>Review passes for Auto edit</span>
                   <div className="seg ab-passes" role="radiogroup">
                     {[1, 2, 3].map((n) => (
                       <button
@@ -241,7 +241,7 @@ export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p
         />
         {!p.mobile && (
           <button type="button" className="ab-btn great" disabled={!p.ready || p.busy || none} onClick={() => send('', true)} title="A full grade and retouch">
-            Make it look great
+            Auto edit
           </button>
         )}
         <button type="button" className={`ab-btn ${pop === 'history' ? 'on' : ''}`} onClick={() => setPop((x) => (x === 'history' ? 'none' : 'history'))} title="Conversation" aria-label="Conversation">

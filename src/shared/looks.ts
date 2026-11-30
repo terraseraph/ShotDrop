@@ -3,7 +3,7 @@
 // withLook in grade.ts). Tuned on warm, intimate indoor portraits.
 import type { Recipe } from './grade'
 
-export interface Look { id: string; name: string; description: string; recipe: Recipe; group: 'colour' | 'soft' | 'mono' }
+export interface Look { id: string; name: string; description: string; recipe: Recipe; group: 'colour' | 'bold' | 'soft' | 'mono' }
 
 export const LOOKS: Look[] = [
   { id: 'natural', group: 'soft', name: 'Natural', description: 'Just your corrections, no style', recipe: {} },
@@ -126,6 +126,135 @@ export const LOOKS: Look[] = [
     recipe: { temp: -30, tint: 5, contrast: 10, highlights: -15, vibrance: 10, grade: { shadows: { hue: 215, sat: 22 }, highlights: { hue: 200, sat: 8 } }, vignette: { amount: -20, midpoint: 50, feather: 60 } }
   },
 
+  // ---- bold & stylised: big colour moves, hue swaps, glow. Meant to be dialled back with Strength.
+  {
+    id: 'cyberpunk',
+    group: 'bold',
+    name: 'Cyberpunk',
+    description: 'Magenta and cyan, glowing highlights',
+    recipe: {
+      temp: -18, tint: 28, contrast: 25, blacks: -15, highlights: -15, vibrance: 35, saturation: 10, clarity: 15, glow: 35,
+      hsl: { yellow: { h: -60, s: -20 }, green: { h: 80, s: 20 }, aqua: { s: 35 }, blue: { h: -30, s: 30 }, purple: { h: 40, s: 30 }, magenta: { s: 35 }, orange: { h: -20 } },
+      grade: { shadows: { hue: 195, sat: 45 }, midtones: { hue: 300, sat: 12 }, highlights: { hue: 320, sat: 35 } },
+      curve: [[0, 0.04], [0.25, 0.2], [0.75, 0.82], [1, 1]],
+      vignette: { amount: -30, midpoint: 45, feather: 60 }
+    }
+  },
+  {
+    id: 'neon-noir',
+    group: 'bold',
+    name: 'Neon Noir',
+    description: 'Inky blacks, electric pink and blue',
+    recipe: {
+      exposure: -0.3, temp: -25, tint: 18, contrast: 35, blacks: -30, shadows: -15, highlights: -10, vibrance: 40, saturation: 5, glow: 45, clarity: 10,
+      hsl: { red: { h: -30, s: 25 }, blue: { s: 35 }, purple: { s: 30 }, magenta: { s: 30 }, yellow: { s: -40 }, green: { s: -50 } },
+      grade: { shadows: { hue: 230, sat: 50 }, highlights: { hue: 325, sat: 40 }, balance: -15 },
+      vignette: { amount: -45, midpoint: 40, feather: 55 }
+    }
+  },
+  {
+    id: 'vaporwave',
+    group: 'bold',
+    name: 'Vaporwave',
+    description: 'Pastel pink, lilac and aqua haze',
+    recipe: {
+      temp: -8, tint: 30, contrast: -15, blacks: 25, whites: -10, vibrance: 25, clarity: -15, glow: 30,
+      hsl: { orange: { h: -40, s: -10, l: 8 }, yellow: { h: -50 }, green: { h: 90 }, blue: { h: 40, s: 15 }, aqua: { s: 25, l: 10 } },
+      grade: { shadows: { hue: 265, sat: 35 }, midtones: { hue: 310, sat: 15 }, highlights: { hue: 185, sat: 25 } },
+      curve: [[0, 0.12], [0.5, 0.55], [1, 0.95]]
+    }
+  },
+  {
+    id: 'synthwave',
+    group: 'bold',
+    name: 'Synthwave',
+    description: '80s purple dusk and hot orange',
+    recipe: {
+      temp: 10, tint: 32, contrast: 20, blacks: -10, vibrance: 40, saturation: 10, glow: 40,
+      hsl: { red: { h: -25, s: 20 }, orange: { s: 20 }, yellow: { h: -40, s: 10 }, blue: { h: 50, s: 30 }, purple: { s: 35 } },
+      grade: { shadows: { hue: 270, sat: 50 }, midtones: { hue: 320, sat: 10 }, highlights: { hue: 28, sat: 45 } },
+      vignette: { amount: -30, midpoint: 45, feather: 60 }
+    }
+  },
+  {
+    id: 'blade-amber',
+    group: 'bold',
+    name: 'Dystopia Amber',
+    description: 'Smoky orange haze, teal shadows',
+    recipe: {
+      temp: 40, tint: 5, contrast: 15, blacks: 15, highlights: -25, saturation: -10, vibrance: 20, clarity: -10, glow: 30,
+      hsl: { yellow: { h: -30, s: 15 }, green: { h: -50, s: -30 }, blue: { s: -40 } },
+      grade: { shadows: { hue: 190, sat: 30 }, highlights: { hue: 32, sat: 50 } },
+      curve: [[0, 0.08], [0.5, 0.5], [1, 0.94]]
+    }
+  },
+  {
+    id: 'matrix',
+    group: 'bold',
+    name: 'Code Green',
+    description: 'Sickly digital green, crushed blacks',
+    recipe: {
+      temp: -10, tint: -35, contrast: 30, blacks: -20, saturation: -25, clarity: 20,
+      hsl: { yellow: { h: 40, s: 20 }, orange: { s: -30 }, blue: { h: -40, s: -40 } },
+      grade: { shadows: { hue: 150, sat: 40 }, midtones: { hue: 120, sat: 25 }, highlights: { hue: 90, sat: 20 } },
+      vignette: { amount: -35, midpoint: 45, feather: 55 }
+    }
+  },
+  {
+    id: 'infrared',
+    group: 'bold',
+    name: 'Infrared',
+    description: 'False colour: pink foliage, glowing skin',
+    recipe: {
+      tint: 20, contrast: 15, vibrance: 30, glow: 25,
+      hsl: { green: { h: -100, s: 40, l: 20 }, yellow: { h: -80, s: 30 }, aqua: { h: -60 }, blue: { h: -20, s: 30, l: -20 }, red: { l: 10 } },
+      grade: { highlights: { hue: 340, sat: 20 } }
+    }
+  },
+  {
+    id: 'acid',
+    group: 'bold',
+    name: 'Acid Pop',
+    description: 'Every colour turned up and twisted',
+    recipe: {
+      contrast: 25, vibrance: 60, saturation: 30, clarity: 20,
+      hsl: { red: { h: 30, s: 30 }, orange: { h: -30 }, yellow: { h: -40, s: 40 }, green: { h: 60, s: 40 }, aqua: { h: 40, s: 40 }, blue: { h: 40, s: 40 }, purple: { h: 40, s: 40 }, magenta: { s: 40 } },
+      grade: { shadows: { hue: 260, sat: 25 }, highlights: { hue: 60, sat: 20 } }
+    }
+  },
+  {
+    id: 'duotone-pink',
+    group: 'bold',
+    name: 'Duotone',
+    description: 'Navy and hot pink, two colours only',
+    recipe: {
+      saturation: -100, contrast: 25, blacks: -10,
+      grade: { shadows: { hue: 235, sat: 70 }, midtones: { hue: 300, sat: 20 }, highlights: { hue: 330, sat: 60 } }
+    }
+  },
+  {
+    id: 'red-room',
+    group: 'bold',
+    name: 'Red Room',
+    description: 'Darkroom red, deep and sultry',
+    recipe: {
+      exposure: -0.2, temp: 30, tint: 20, contrast: 25, blacks: -20, saturation: -20, glow: 25,
+      hsl: { orange: { h: -40, s: 25 }, yellow: { h: -60 }, magenta: { h: 50 } },
+      grade: { shadows: { hue: 350, sat: 55 }, midtones: { hue: 355, sat: 40 }, highlights: { hue: 15, sat: 30 } },
+      vignette: { amount: -40, midpoint: 40, feather: 55 }
+    }
+  },
+  {
+    id: 'ice',
+    group: 'bold',
+    name: 'Ice Glow',
+    description: 'Frozen blue with a cold bloom',
+    recipe: {
+      temp: -45, tint: -5, contrast: 10, whites: 10, saturation: -20, glow: 40, clarity: -10,
+      hsl: { orange: { s: -30, l: 10 }, blue: { s: 30 }, aqua: { h: 20, s: 20 } },
+      grade: { shadows: { hue: 215, sat: 35 }, highlights: { hue: 190, sat: 20 } }
+    }
+  },
   // ---- soft and film
   {
     id: 'warm-glow',

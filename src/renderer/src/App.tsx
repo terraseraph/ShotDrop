@@ -180,7 +180,7 @@ export default function App() {
   // Keyboard-first culling.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (deleting || settingsOpen || syncOpen || (e.target as HTMLElement).closest('input, textarea, select')) return
+      if (deleting || settingsOpen || syncOpen || (e.target as HTMLElement | null)?.closest?.('input, textarea, select')) return
       if (e.ctrlKey || e.metaKey || e.altKey) return
       // Shift+digit types '!' on most layouts; the physical key tells us which rating was meant.
       const k = /^Digit\d$/.test(e.code) ? e.code.slice(5) : e.key

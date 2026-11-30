@@ -350,6 +350,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     detail: [
       num('sharpen', 'Sharpen', 0, 100),
       num('clarity', 'Clarity'),
+      num('glow', 'Glow', 0, 100),
       { key: 'vignette', label: 'Vignette', value: recipe.vignette?.amount ?? 0, min: -100, max: 100, onChange: (v) => setVignette({ amount: v }) },
       { key: 'midpoint', label: 'Midpoint', value: recipe.vignette?.midpoint ?? 50, min: 0, max: 100, reset: 50, onChange: (v) => setVignette({ midpoint: v }) },
       { key: 'feather', label: 'Feather', value: recipe.vignette?.feather ?? 50, min: 0, max: 100, reset: 50, onChange: (v) => setVignette({ feather: v }) }
@@ -361,7 +362,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     looks: (applied && applied !== 'natural' ? 1 : 0) + (tone.id !== TONES[0].id ? 1 : 0),
     light: params.light.filter((x) => x.value !== (x.reset ?? 0)).length,
     colour: params.colour.filter((x) => x.value !== 0).length + Object.keys(recipe.hsl ?? {}).length + Object.keys(recipe.grade ?? {}).length,
-    detail: (recipe.sharpen ? 1 : 0) + (recipe.clarity ? 1 : 0) + (recipe.vignette?.amount ? 1 : 0),
+    detail: (recipe.sharpen ? 1 : 0) + (recipe.clarity ? 1 : 0) + (recipe.glow ? 1 : 0) + (recipe.vignette?.amount ? 1 : 0),
     local: (recipe.local?.length ?? 0) + (recipe.spots?.length ?? 0) + (recipe.strokes?.length ?? 0),
     export: 0
   }
@@ -375,7 +376,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       const n = { ...r }
       if (t === 'light') for (const k of ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks'] as const) delete n[k]
       if (t === 'colour') for (const k of ['temp', 'tint', 'vibrance', 'saturation', 'hsl', 'grade'] as const) delete n[k]
-      if (t === 'detail') for (const k of ['sharpen', 'clarity', 'vignette'] as const) delete n[k]
+      if (t === 'detail') for (const k of ['sharpen', 'clarity', 'glow', 'vignette'] as const) delete n[k]
       if (t === 'local') for (const k of ['local', 'spots', 'strokes'] as const) delete n[k]
       return n
     })
@@ -431,11 +432,11 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     // Save what's on screen first so the AI starts from it.
     clearTimeout(saveTimer.current)
     await api.saveGrade(id, beforeRc).catch(() => undefined)
-    setTurns((t) => [...t, { id: turnId, ask: full ? 'Make it look great' : text, before: beforeRc }])
+    setTurns((t) => [...t, { id: turnId, ask: full ? 'Auto edit' : text, before: beforeRc }])
     setBusy('ai')
     try {
       const history = turns.filter((t) => !t.undone && t.reply).map((t) => t.ask)
-      const g = full ? await api.aiEdit(id, { model: m, note: text === 'Make it look great' ? '' : text, look, passes }) : await api.aiRefine(id, { model: m, note: text, look, history })
+      const g = full ? await api.aiEdit(id, { model: m, note: text === 'Auto edit' ? '' : text, look, passes }) : await api.aiRefine(id, { model: m, note: text, look, history })
       if (idRef.current !== id) return
       if (full) resetLook(g.recipe)
       takeSaved(g.recipe, g.meta)
@@ -457,7 +458,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const runAuto = async (): Promise<void> => {
     if (shotId === null) return
     const id = shotId, turnId = nextTurn.current++
-    setTurns((t) => [...t, { id: turnId, ask: 'Auto fix', before: recipeRef.current }])
+    setTurns((t) => [...t, { id: turnId, ask: 'Quick fix', before: recipeRef.current }])
     setBusy('auto')
     try {
       const g = await api.autoGrade(id)
@@ -471,14 +472,14 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       setBusy(null)
     }
   }
-  const runLooks = async (): Promise<void> => {
+  const runLooks = async (theme?: string): Promise<void> => {
     if (shotId === null) return
     const m = await pickModel()
     if (!m) return
     const id = shotId
     setBusy('looks')
     try {
-      const r = await api.aiLooks(id, { model: m })
+      const r = await api.aiLooks(id, { model: m, theme })
       if (idRef.current === id) setAiLooks(r.looks)
     } catch (e) {
       toast((e as Error).message, 'error')
@@ -676,7 +677,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           onApply={applyLook}
           strength={strength}
           onStrength={applyStrength}
-          onSuggest={() => void runLooks()}
+          onSuggest={(t) => void runLooks(t)}
           onSave={(name) =>
             void api
               .addPreset(name, recipe)

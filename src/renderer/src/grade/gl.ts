@@ -88,7 +88,7 @@ vec3 grade(vec3 c, vec3 gm, float satMul) {
       float ww = w * w * (3.0 - 2.0 * w);
       dh += uBands[i].y * ww; ds += uBands[i].z * ww; dl += uBands[i].w * ww;
     }
-    h += dh * 0.3;
+    h += dh * 0.5;
     s *= 1.0 + ds / 100.0;
     l = clamp(l + (dl / 100.0) * 0.25 * min(1.0, s * 2.0) * (1.0 - abs(2.0 * l - 1.0)), 0.0, 1.0);
     float skin = max(0.0, 1.0 - hueDist(h, 25.0) / 35.0);
@@ -195,6 +195,7 @@ uniform sampler2D uBl;
 uniform int uDetail;
 uniform float uSharpen;
 uniform float uClarity;
+uniform float uGlow;
 uniform vec3 uVig;
 ${COMMON}
 void main() {
@@ -213,6 +214,10 @@ void main() {
     float y = lum(c), mid = 1.0 - (2.0 * y - 1.0) * (2.0 * y - 1.0);
     c += uSharpen * 1.5 * (c - bs) + cl * 0.8 * mid * (c - bl);
     c = mix(c, bl, min(1.0, blur));
+    if (uGlow > 0.0) {
+      float k = uGlow * smoothstep(0.45, 0.95, lum(bl)) * 0.9;
+      c = 1.0 - (1.0 - c) * (1.0 - clamp(bl, 0.0, 1.0) * k);
+    }
   }
   if (uVig.x != 0.0) {
     vec2 d = (img - 0.5) * 2.0;
@@ -459,6 +464,7 @@ export class GradeGL {
     gl.uniform1i(this.loc(f, 'uDetail'), p.detail ? 1 : 0)
     gl.uniform1f(this.loc(f, 'uSharpen'), p.sharpen)
     gl.uniform1f(this.loc(f, 'uClarity'), p.clarity)
+    gl.uniform1f(this.loc(f, 'uGlow'), p.glow)
     gl.uniform3f(this.loc(f, 'uVig'), p.vignette[0], p.vignette[1], p.vignette[2])
     this.shared(f, p)
     this.pass(f, null, [t.d.tex, t.bs.tex, t.bl.tex], ['uD', 'uBs', 'uBl'])
