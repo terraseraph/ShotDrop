@@ -9,13 +9,13 @@ import { randomUUID } from 'node:crypto'
 import { dirname, extname, join, relative, sep } from 'node:path'
 import {
   BASE_JPEG, BASE_RAW, analyse, autoRecipe, lookOf, matchRecipe, planSpot, withLook, prepare, sanitize, snapSpot, srgbToLinear, summarize, cubeLut,
-  type Base, type GradeStats, type Recipe, type RecipeMeta, type Sampler, type Spot
+  type Base, type GradeStats, type Radial, type Recipe, type RecipeMeta, type Sampler, type Spot
 } from '@shared/grade'
 import type { Library } from './library'
 import type { DB } from './db'
 import { decodeRawLinear } from './media'
 import { toolPath } from './bundled'
-import { AiGrader, DEFAULT_LOOK } from './ai-grade'
+import { AiGrader, DEFAULT_LOOK, type PinTool } from './ai-grade'
 import { pipeline } from './render-pipeline'
 import createRenderWorker from './render-worker?nodeWorker'
 
@@ -511,7 +511,7 @@ export class GradeService {
   }
 
   /** Heal spots get a source that matches their surroundings and a colour match, from the working image. */
-  private async planSpots(shotId: number, spots: Spot[] | undefined): Promise<Spot[] | undefined> {
+  private async planSpots(shotId: number, spots: Spot[] | undefined, keepUnfound = false): Promise<Spot[] | undefined> {
     if (!spots?.length) return spots
     const img = await this.readWorking(shotId)
     const sample: Sampler = (x, y, o) => {
@@ -524,9 +524,10 @@ export class GradeService {
     for (const s of spots) {
       // AI positions are approximate: snap onto the actual mark (none found: nothing to fix there, so drop it), and heal
       // rather than fill where the surroundings are busy.
-      const snap = snapSpot(s, img.w, img.h, sample)
-      if (!snap.found) continue
-      const at: Spot = { ...s, x: snap.x, y: snap.y, r: snap.r, mode: s.mode === 'fill' && !snap.busy ? 'fill' : undefined }
+      // (Pins keep their spot even without a detected mark: the photographer pointed there on purpose.)
+      const snap = snapSpot(s, img.w, img.h, sample, keepUnfound ? 0.012 : undefined)
+      if (!snap.found && !keepUnfound) continue
+      const at: Spot = snap.found ? { ...s, x: snap.x, y: snap.y, r: snap.r, mode: s.mode === 'fill' && !snap.busy ? 'fill' : undefined } : s
       out.push(at.mode === 'fill' ? at : { ...at, ...planSpot(at, img.w, img.h, sample) })
     }
     return out.length ? out : undefined
@@ -588,10 +589,11 @@ export class GradeService {
   async aiEdit(shotId: number, o: { model?: string; look?: string; note?: string; passes?: number; pins?: Pin[] }): Promise<GradeState & { passes: number }> {
     const g = await this.aiGrade(shotId, { model: o.model, look: o.look })
     if (this.source(shotId) === 'video') return { ...g, passes: 1 }
-    const r = await this.aiRetouch(shotId, { model: o.model, note: o.note, look: o.look, passes: o.passes, pins: o.pins })
+    const r = await this.aiRetouch(shotId, { model: o.model, note: o.note, look: o.look, passes: o.passes })
     // One short line for the AI bar: the first sentence of each step's reason.
     const first = (t?: string): string | undefined => t?.match(/^.*?[.!?](\s|$)/)?.[0].trim() ?? t
     const reason = [first(g.recipe.reason), r.recipe.reason !== g.recipe.reason ? first(r.recipe.reason) : undefined].filter(Boolean).join(' ')
+    if (o.pins?.length) return { ...(await this.withPins(shotId, r.recipe, { model: o.model, note: o.note ?? '', pins: o.pins }, reason)), passes: r.passes }
     return { ...this.set(shotId, { ...r.recipe, reason }, { by: 'ai', model: r.meta?.model }), passes: r.passes }
   }
 
@@ -600,14 +602,68 @@ export class GradeService {
     if (!this.lib.get(shotId)) throw new Error('Shot not found')
     const current = this.get(shotId).recipe
     if (!Object.keys(current).some((k) => k !== 'reason')) return this.aiEdit(shotId, { model: o.model, look: o.look, note: o.note, passes: 1, pins: o.pins })
-    const jpeg = await this.preview(shotId, current, { grid: true, tools: true, pins: o.pins })
-    const r = await this.ai.refine({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, note: o.note, look: o.look ?? DEFAULT_LOOK, history: o.history ?? [], source: this.source(shotId), pins: o.pins })
+    // Only pins (no other request): place their tools on the current edit; nothing else changes.
+    if (o.pins?.length && o.note.trim() === PIN_ONLY) return this.withPins(shotId, current, o, '')
+    const jpeg = await this.preview(shotId, current, { grid: true, tools: true })
+    const r = await this.ai.refine({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current, note: o.note, look: o.look ?? DEFAULT_LOOK, history: o.history ?? [], source: this.source(shotId) })
     // Spots the model added or moved snap onto marks; ones it kept stay exactly where they were.
     const same = (a: Spot, b: Spot): boolean => Math.abs(a.x - b.x) < 1e-4 && Math.abs(a.y - b.y) < 1e-4
     const kept = (r.recipe.spots ?? []).filter((s) => current.spots?.some((c) => same(c, s))).map((s) => current.spots!.find((c) => same(c, s))!)
     const fresh = await this.planSpots(shotId, (r.recipe.spots ?? []).filter((s) => !current.spots?.some((c) => same(c, s))))
     const spots = [...kept, ...(fresh ?? [])]
-    return this.set(shotId, { ...r.recipe, spots: spots.length ? spots : undefined }, { by: 'ai', model: r.model })
+    const after = { ...r.recipe, spots: spots.length ? spots : undefined }
+    if (o.pins?.length) return this.withPins(shotId, after, o, r.recipe.reason ?? '')
+    return this.set(shotId, after, { by: 'ai', model: r.model })
+  }
+
+  /**
+   * Adds a local tool at each pin: the model says which tool and how strong (a short, focused request), the pin says
+   * where. Pins the model skips get a tool from their comment's words; the reply lists what each pin got.
+   */
+  private async withPins(shotId: number, rc: Recipe, o: { model?: string; note: string; pins?: Pin[] }, before: string): Promise<GradeState> {
+    const pins = o.pins ?? []
+    const jpeg = await this.preview(shotId, rc, { grid: true, pins })
+    let tools: PinTool[] = [], why = '', model = ''
+    try {
+      const r = await this.ai.pins({ modelId: o.model, jpeg, stats: await this.analyse(shotId), exif: this.exif(shotId), current: rc, source: this.source(shotId), pins, request: o.note.trim() === PIN_ONLY ? '' : o.note })
+      tools = r.tools
+      why = r.reason
+      model = r.model
+    } catch (e) {
+      // The words in the comments still say a lot: fall back to them rather than failing the whole request.
+      console.warn(`[ai] pins: ${(e as Error).message}`)
+    }
+    const local = [...(rc.local ?? [])], strokes = [...(rc.strokes ?? [])], newSpots: Spot[] = [], done: string[] = []
+    const num = (v: unknown, lo: number, hi: number, d: number): number => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Number(v))) : d)
+    pins.forEach((p, i) => {
+      const t = tools.find((x) => x.pin === i + 1) ?? guessPinTool(p.note, i + 1)
+      if (!t) {
+        done.push(`P${i + 1}: not sure what to change`)
+        return
+      }
+      const label = (t.label || p.note || t.tool).slice(0, 60)
+      if (t.tool === 'spot') {
+        newSpots.push({ x: p.x, y: p.y, r: num(t.r, 0.004, 0.06, 0.015), sx: p.x, sy: p.y, mode: t.mode === 'fill' ? 'fill' : undefined })
+      } else if (t.tool === 'radial') {
+        if (local.length >= 12) return void done.push(`P${i + 1}: too many radials already`)
+        const l: Radial = { x: p.x, y: p.y, r: num(t.r, 0.02, 1, 0.12), feather: 65, label }
+        if (t.invert === true) l.invert = true
+        for (const [k, lo, hi] of [['exposure', -2, 2], ['temp', -100, 100], ['tint', -100, 100], ['saturation', -100, 100], ['clarity', -100, 100], ['blur', 0, 100], ['colour', 0, 100]] as const) {
+          const v = (t as unknown as Record<string, unknown>)[k]
+          if (v !== undefined && Number.isFinite(Number(v)) && Number(v) !== 0) (l as unknown as Record<string, unknown>)[k] = num(v, lo, hi, 0)
+        }
+        if (l.colour) l.hue = Math.round(num(t.hue, 0, 360, 30))
+        local.push(l)
+      } else {
+        const r = num(t.r, 0.005, 0.1, 0.03), amt = num(t.amount, 10, 60, 30)
+        strokes.push({ pts: [[Math.max(0, p.x - r * 0.6), p.y], [Math.min(1, p.x + r * 0.6), p.y]], r, amount: t.tool === 'burn' ? -amt : amt, soft: 80 })
+      }
+      done.push(`P${i + 1}: ${t.tool === 'spot' ? 'spot fix' : t.tool}${label && label !== t.tool ? ` (${label})` : ''}`)
+    })
+    const planned = (await this.planSpots(shotId, newSpots, true)) ?? []
+    const spots = [...(rc.spots ?? []), ...planned].slice(0, 24)
+    const reason = [before, done.join('; ') + '.', why].filter(Boolean).join(' ').trim()
+    return this.set(shotId, { ...rc, local: local.length ? local : undefined, spots: spots.length ? spots : undefined, strokes: strokes.length ? strokes : undefined, reason }, { by: 'ai', model: model || 'pins' })
   }
 
   // ---- bulk ----
@@ -934,4 +990,28 @@ export function pinText(pins?: Pin[]): string {
     ...pins.map((p, i) => `- P${i + 1} at x ${p.x.toFixed(3)}, y ${p.y.toFixed(3)}: ${p.note.trim() ? `"${p.note.trim()}"` : '(no comment: use the request)'}`),
     'Apply each pin\'s change at that place (a radial, spot or dodge/burn centred there), sized to the thing under the pin.'
   ].join('\n')
+}
+
+/** The AI bar's request text when only pins were given (no typed request): pins get placed on the current edit. */
+const PIN_ONLY = 'Make the changes noted at the pins'
+
+/** A pin's tool from the words of its comment, when the model gave none for it. */
+function guessPinTool(note: string, pin: number): PinTool | null {
+  const n = note.toLowerCase()
+  const has = (...w: string[]): boolean => w.some((x) => n.includes(x))
+  if (has('remove', 'mark', 'blemish', 'spot', 'dust', 'pimple', 'scratch', 'stain', 'clean', 'get rid', 'erase')) return { pin, tool: 'spot', r: 0.015, label: note }
+  const t: PinTool = { pin, tool: 'radial', r: 0.15, label: note }
+  let any = false
+  if (has('around', 'background', 'behind', 'everything else')) t.invert = true
+  if (has('darker', 'darken', 'too bright', 'dim', 'shadow')) (t.exposure = -0.5), (any = true)
+  if (has('brighter', 'lighten', 'lift', 'too dark', 'light up')) (t.exposure = 0.5), (any = true)
+  if (has('warmer', 'warm')) (t.temp = 25), (any = true)
+  if (has('cooler', 'cool', 'colder')) (t.temp = -25), (any = true)
+  if (has('blur', 'soft focus', 'out of focus')) (t.blur = 50), (any = true)
+  if (has('soften', 'smooth')) (t.clarity = -40), (any = true)
+  if (has('sharpen', 'sharper', 'crisp', 'detail', 'definition')) (t.clarity = 35), (any = true)
+  if (has('desaturate', 'less colour', 'less color', 'muted')) (t.saturation = -40), (any = true)
+  else if (has('colour', 'color', 'saturat', 'pop', 'vivid')) (t.saturation = 30), (any = true)
+  if (has('glow')) (t.exposure = (t.exposure ?? 0) + 0.3), (t.clarity = -25), (any = true)
+  return any ? t : null
 }

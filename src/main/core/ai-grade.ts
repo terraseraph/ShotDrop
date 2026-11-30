@@ -116,6 +116,29 @@ Reply with the JSON object only: no words before or after it.`, jpeg, Math.round
     return { recipe: sanitize(r.json), model: r.model }
   }
 
+  /**
+   * Pins: for each place the photographer pointed at, which local tool to use there and how strongly. Positions come
+   * from the pins themselves (the app places the tools), so the model only judges what each comment means.
+   */
+  async pins(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; source: 'raw' | 'jpeg' | 'video'; pins: { x: number; y: number; note: string }[]; request: string }): Promise<{ tools: PinTool[]; reason: string; model: string }> {
+    const text = [
+      this.context(o),
+      o.request ? `Their request: ${o.request}` : '',
+      pinLines(o.pins),
+      'The image above has the current edit applied, a coordinate grid, and the pins drawn as magenta P1, P2...'
+    ].filter(Boolean).join('\n')
+    const r = await this.ask(o.modelId, PINS_SYSTEM, text, o.jpeg, 1500)
+    const list: unknown[] = Array.isArray(r.json?.pins) ? r.json.pins : []
+    const tools = list.flatMap((t): PinTool[] => {
+      const x = t as Record<string, unknown>
+      const pin = Math.round(Number(x.pin))
+      const tool = String(x.tool ?? '')
+      if (!(pin >= 1 && pin <= o.pins.length) || !['spot', 'radial', 'dodge', 'burn'].includes(tool)) return []
+      return [{ ...(x as object), pin, tool: tool as PinTool['tool'] }]
+    })
+    return { tools, reason: String(r.json?.reason ?? '').slice(0, 300), model: r.model }
+  }
+
   /** A handful of distinct, named looks that would suit this photo (shown as a gallery). */
   async looks(o: { modelId?: string; jpeg: Buffer; stats: GradeStats; exif: Record<string, unknown>; current: Recipe; source: 'raw' | 'jpeg' | 'video'; theme?: string }): Promise<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }> {
     const text = [
@@ -274,3 +297,30 @@ function pinLines(pins?: { x: number; y: number; note: string }[]): string {
     "Make each pin's change at that place (a radial, spot or dodge/burn centred on it, sized to what's under the pin); keep the rest as it is unless the request says otherwise."
   ].join('\n')
 }
+
+/** One pin's tool, as the model chose it (the app places it at the pin). */
+export interface PinTool {
+  pin: number
+  tool: 'spot' | 'radial' | 'dodge' | 'burn'
+  r?: number
+  mode?: string
+  invert?: boolean
+  exposure?: number
+  temp?: number
+  tint?: number
+  saturation?: number
+  clarity?: number
+  blur?: number
+  hue?: number
+  colour?: number
+  amount?: number
+  label?: string
+}
+
+const PINS_SYSTEM = `The photographer pointed at places on a photo (magenta numbered pins P1, P2...) and said what to change at each. For EVERY pin, choose ONE local tool that makes that change at that place. The app puts the tool exactly on the pin, so never give coordinates.
+Tools:
+- "spot": remove a mark, blemish, spot, dust, a small distraction. "r" is its radius as a fraction of the photo's long edge (0.005-0.05, sized to the mark under the pin; most marks 0.008-0.02). "mode": "fill" on flat areas (walls, smooth skin, sky), "heal" on textured ones.
+- "radial": change an area: lighter/darker ("exposure" -2..2 EV, gentle is 0.3-0.8), warmer/cooler ("temp" -100..100), "tint", more/less colour ("saturation" -100..100), softer or crisper ("clarity" -100..100), blur ("blur" 0..100), a colour wash ("hue" 0-360 with "colour" 0..100). "r" 0.03-0.6 sized to the thing under the pin (a face about 0.08-0.15, a body part 0.1-0.25, a background area 0.3+). "invert": true to change everything AROUND the pin instead (e.g. "blur/darken around her").
+- "dodge" / "burn": lighten / darken by brushing along a contour (sculpting skin, muscles, curves). "r" 0.01-0.08, "amount" 10-60.
+Keep changes natural unless asked otherwise. Give each a short "label" (what it does). Reply with JSON only:
+{"pins": [{"pin": 1, "tool": "spot", "r": 0.012, "mode": "fill", "label": "remove the mark"}, {"pin": 2, "tool": "radial", "r": 0.2, "exposure": -0.5, "label": "darker corner"}], "reason": "one short sentence"}`
