@@ -58,10 +58,10 @@ export function LooksPanel(p: Props) {
 
   const byGroup = (g: Look['group']): Card[] => LOOKS.filter((l) => l.group === g).map((l) => ({ id: l.id, name: l.name, sub: l.description, recipe: l.recipe }))
   const ai: Card[] = p.aiLooks.map((l, i) => ({ id: `ai-${i}`, name: l.name, sub: l.description, recipe: l.recipe }))
-  const colour = byGroup('colour'), bold = byGroup('bold'), mood = byGroup('mood'), soft = byGroup('soft'), mono = byGroup('mono')
+  const boudoir = byGroup('boudoir'), colour = byGroup('colour'), bold = byGroup('bold'), mood = byGroup('mood'), soft = byGroup('soft'), mono = byGroup('mono')
   const mine: Card[] = p.presets.map((x) => ({ id: `preset-${x.id}`, name: x.name, recipe: x.recipe, presetId: x.id, full: x.full, sub: x.full ? (x.recipe.local || x.recipe.spots || x.recipe.strokes ? 'The whole edit, with local edits' : 'The whole edit') : undefined }))
   const tones: Card[] = TONES.map((t) => ({ id: `tone-${t.id}`, name: t.name, recipe: toneRecipe(t), swatch: t.swatch }))
-  const looks = [...ai, ...colour, ...bold, ...mood, ...soft, ...mono, ...mine]
+  const looks = [...ai, ...boudoir, ...colour, ...bold, ...mood, ...soft, ...mono, ...mine]
   const renders: { id: string; recipe: Recipe }[] = [...tones.map((c) => ({ id: c.id, recipe: c.recipe })), ...looks.map((c) => ({ id: c.id, recipe: c.full ? sanitize({ ...c.recipe, local: c.recipe.local ?? p.recipe.local, spots: c.recipe.spots ?? p.recipe.spots, strokes: c.recipe.strokes ?? p.recipe.strokes }) : lookRecipe(c.recipe) }))]
   const key = JSON.stringify(renders.map((r) => [r.id, r.recipe]))
   const renderOf = new Map(renders.map((r) => [r.id, r.recipe]))
@@ -181,6 +181,11 @@ export function LooksPanel(p: Props) {
       <section className="lk-sec">
         <div className="lk-h"><span>Colour</span><span className="lk-note">white balance, on top of your correction</span></div>
         {grid(tones, 'tones')}
+      </section>
+
+      <section className="lk-sec">
+        <div className="lk-h"><span>Boudoir</span><span className="lk-note">complete presets: light, tone, skin, mood</span></div>
+        {grid(boudoir)}
       </section>
 
       <section className="lk-sec">

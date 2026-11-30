@@ -3,10 +3,139 @@
 // withLook in grade.ts). Tuned on warm, intimate indoor portraits.
 import type { Recipe } from './grade'
 
-export interface Look { id: string; name: string; description: string; recipe: Recipe; group: 'colour' | 'bold' | 'mood' | 'soft' | 'mono' }
+export interface Look { id: string; name: string; description: string; recipe: Recipe; group: 'boudoir' | 'colour' | 'bold' | 'mood' | 'soft' | 'mono' }
 
 export const LOOKS: Look[] = [
   { id: 'natural', group: 'soft', name: 'Natural', description: 'Just your corrections, no style', recipe: {} },
+
+  // ---- boudoir: complete presets. Each sets light and tone (curve, highlights, shadows), skin colour (orange / red
+  // bands), split toning, softness or glow, vignette and, where it suits, Tonal focus, the way a full Lightroom
+  // preset does. Temp / tint are shifts on top of the photo's own white balance; exposure stays the photo's.
+  {
+    id: 'boudoir-classic',
+    group: 'boudoir',
+    name: 'Classic Boudoir',
+    description: 'Warm, soft, matte, flattering skin',
+    recipe: {
+      temp: 8, tint: 4, contrast: -10, highlights: -35, shadows: 20, whites: -10, blacks: 12, clarity: -15, vibrance: 10, saturation: -5, glow: 10,
+      hsl: { orange: { s: -10, l: 8 }, red: { s: -10, l: 5 }, yellow: { s: -20 } },
+      grade: { shadows: { hue: 30, sat: 8 }, highlights: { hue: 40, sat: 10 } },
+      curve: [[0, 0.06], [0.25, 0.26], [0.75, 0.78], [1, 0.97]],
+      vignette: { amount: -20, midpoint: 50, feather: 65 }
+    }
+  },
+  {
+    id: 'boudoir-moody',
+    group: 'boudoir',
+    name: 'Moody Boudoir',
+    description: 'Deep shadows, warm skin, quiet colour',
+    recipe: {
+      temp: 6, contrast: 15, highlights: -30, shadows: -25, whites: -5, blacks: -15, clarity: 5, vibrance: 5, saturation: -15,
+      hsl: { orange: { s: -5, l: 5 }, blue: { s: -40 }, green: { s: -50 }, aqua: { s: -40 } },
+      grade: { shadows: { hue: 220, sat: 10 }, highlights: { hue: 35, sat: 15 } },
+      curve: [[0, 0.03], [0.3, 0.25], [0.7, 0.74], [1, 0.98]],
+      focus: { range: 'highlights', darken: 30, desat: 25 },
+      vignette: { amount: -35, midpoint: 45, feather: 60 }
+    }
+  },
+  {
+    id: 'boudoir-airy',
+    group: 'boudoir',
+    name: 'Airy Bridal',
+    description: 'Light, clean, creamy and soft',
+    recipe: {
+      temp: 3, contrast: -20, highlights: -20, shadows: 35, whites: 20, blacks: 25, clarity: -20, vibrance: 5, saturation: -10, glow: 15,
+      hsl: { orange: { s: -12, l: 10 }, red: { s: -10, l: 6 }, green: { s: -30 } },
+      grade: { highlights: { hue: 45, sat: 6 } },
+      curve: [[0, 0.1], [0.5, 0.56], [1, 1]]
+    }
+  },
+  {
+    id: 'boudoir-golden',
+    group: 'boudoir',
+    name: 'Golden Skin',
+    description: 'Sun-warm glow on the skin',
+    recipe: {
+      temp: 15, tint: 4, contrast: 5, highlights: -20, shadows: 10, clarity: -10, vibrance: 15, glow: 20,
+      hsl: { orange: { s: 10, l: 6 }, red: { h: 5 }, yellow: { s: -15 } },
+      grade: { shadows: { hue: 25, sat: 10 }, highlights: { hue: 40, sat: 20 } },
+      vignette: { amount: -15, midpoint: 50, feather: 65 }
+    }
+  },
+  {
+    id: 'boudoir-film',
+    group: 'boudoir',
+    name: 'Film Boudoir',
+    description: 'Portra-like: soft greens, honey skin',
+    recipe: {
+      temp: 6, contrast: -5, highlights: -25, shadows: 15, blacks: 15, saturation: -10, vibrance: 8, sharpen: 10,
+      hsl: { orange: { h: 4, s: -8, l: 6 }, green: { h: -10, s: -30 }, blue: { h: -8, s: -20 } },
+      grade: { shadows: { hue: 200, sat: 8 }, highlights: { hue: 40, sat: 12 } },
+      curve: [[0, 0.07], [0.5, 0.52], [1, 0.96]],
+      vignette: { amount: -15, midpoint: 50, feather: 70 }
+    }
+  },
+  {
+    id: 'boudoir-noir',
+    group: 'boudoir',
+    name: 'Noir Boudoir',
+    description: 'Dramatic black and white',
+    recipe: {
+      saturation: -100, contrast: 30, highlights: -20, shadows: -20, whites: 15, blacks: -25, clarity: 15, glow: 10,
+      grade: { highlights: { hue: 35, sat: 6 } },
+      curve: [[0, 0], [0.25, 0.18], [0.75, 0.82], [1, 1]],
+      vignette: { amount: -40, midpoint: 40, feather: 60 }
+    }
+  },
+  {
+    id: 'boudoir-rose',
+    group: 'boudoir',
+    name: 'Rose Silk',
+    description: 'Blush tones, silky skin, soft glow',
+    recipe: {
+      temp: 4, tint: 14, contrast: -8, highlights: -25, shadows: 15, clarity: -18, vibrance: 10, glow: 18,
+      hsl: { red: { s: -5, l: 6 }, magenta: { s: 10 }, orange: { l: 8 } },
+      grade: { midtones: { hue: 340, sat: 10 }, highlights: { hue: 20, sat: 12 } },
+      curve: [[0, 0.06], [0.5, 0.53], [1, 0.97]]
+    }
+  },
+  {
+    id: 'boudoir-candle',
+    group: 'boudoir',
+    name: 'Candlelight',
+    description: 'Warm pools of light, dark surroundings',
+    recipe: {
+      temp: 30, tint: 6, contrast: 18, highlights: -30, shadows: -20, blacks: -20, clarity: -5, vibrance: 10, saturation: -5, glow: 25,
+      hsl: { orange: { s: 8 }, blue: { s: -60 }, green: { s: -60 }, aqua: { s: -50 } },
+      grade: { shadows: { hue: 25, sat: 18 }, highlights: { hue: 35, sat: 25 } },
+      focus: { range: 'highlights', darken: 45, desat: 30 },
+      vignette: { amount: -40, midpoint: 40, feather: 60 }
+    }
+  },
+  {
+    id: 'boudoir-velvet',
+    group: 'boudoir',
+    name: 'Velvet Shadows',
+    description: 'Rich reds, plum shadows, low key',
+    recipe: {
+      contrast: 22, highlights: -25, shadows: -30, blacks: -30, clarity: 8, saturation: -8,
+      hsl: { red: { s: 10, l: -5 }, magenta: { s: 10, l: -5 }, orange: { l: 6 } },
+      grade: { shadows: { hue: 320, sat: 15 }, highlights: { hue: 30, sat: 10 } },
+      focus: { range: 'highlights', darken: 50, desat: 40 },
+      vignette: { amount: -35, midpoint: 45, feather: 60 }
+    }
+  },
+  {
+    id: 'boudoir-clean',
+    group: 'boudoir',
+    name: 'Clean Skin Pop',
+    description: 'Crisp, bright, true-to-life colour',
+    recipe: {
+      contrast: 10, highlights: -15, shadows: 10, whites: 8, blacks: -5, clarity: 5, vibrance: 15, sharpen: 15,
+      hsl: { orange: { s: -6, l: 8 }, red: { s: -6 } },
+      vignette: { amount: -10, midpoint: 55, feather: 70 }
+    }
+  },
 
   // ---- colourful
   {
@@ -131,12 +260,16 @@ export const LOOKS: Look[] = [
     id: 'cyberpunk',
     group: 'bold',
     name: 'Cyberpunk',
-    description: 'Magenta and cyan, glowing highlights',
+    description: 'Neon magenta and cyan, everything else pulled back',
     recipe: {
-      temp: -18, tint: 28, contrast: 25, blacks: -15, highlights: -15, vibrance: 35, saturation: 10, clarity: 15, glow: 35,
-      hsl: { yellow: { h: -60, s: -20 }, green: { h: 80, s: 20 }, aqua: { s: 35 }, blue: { h: -30, s: 30 }, purple: { h: 40, s: 30 }, magenta: { s: 35 }, orange: { h: -20 } },
-      grade: { shadows: { hue: 195, sat: 45 }, midtones: { hue: 300, sat: 12 }, highlights: { hue: 320, sat: 35 } },
-      curve: [[0, 0.04], [0.25, 0.2], [0.75, 0.82], [1, 1]],
+      temp: -18, tint: 28, contrast: 30, blacks: -25, highlights: -20, shadows: -5, vibrance: 40, clarity: 20, glow: 40,
+      // Oversaturate the neon bands, pull yellows and greens toward teal and grey, keep skin from going orange.
+      hsl: {
+        aqua: { s: 60 }, blue: { h: -30, s: 55 }, purple: { h: 40, s: 50 }, magenta: { s: 60 }, red: { h: -20, s: 25 },
+        yellow: { h: -60, s: -50 }, green: { h: 80, s: -30 }, orange: { h: -15, s: -10, l: 5 }
+      },
+      grade: { shadows: { hue: 190, sat: 55 }, midtones: { hue: 300, sat: 12 }, highlights: { hue: 315, sat: 40 } },
+      curve: [[0, 0.03], [0.25, 0.18], [0.75, 0.84], [1, 1]],
       vignette: { amount: -30, midpoint: 45, feather: 60 }
     }
   },
@@ -146,9 +279,10 @@ export const LOOKS: Look[] = [
     name: 'Neon Noir',
     description: 'Inky blacks, electric pink and blue',
     recipe: {
-      exposure: -0.3, temp: -25, tint: 18, contrast: 35, blacks: -30, shadows: -15, highlights: -10, vibrance: 40, saturation: 5, glow: 45, clarity: 10,
-      hsl: { red: { h: -30, s: 25 }, blue: { s: 35 }, purple: { s: 30 }, magenta: { s: 30 }, yellow: { s: -40 }, green: { s: -50 } },
-      grade: { shadows: { hue: 230, sat: 50 }, highlights: { hue: 325, sat: 40 }, balance: -15 },
+      temp: -25, tint: 18, contrast: 35, blacks: -30, shadows: -20, highlights: -10, vibrance: 40, glow: 45, clarity: 10,
+      hsl: { red: { h: -30, s: 40 }, blue: { s: 55 }, purple: { s: 50 }, magenta: { s: 55 }, aqua: { s: 30 }, yellow: { s: -60 }, green: { s: -70 }, orange: { s: -15 } },
+      grade: { shadows: { hue: 230, sat: 55 }, highlights: { hue: 325, sat: 40 }, balance: -15 },
+      focus: { range: 'highlights', darken: 40, desat: 20 },
       vignette: { amount: -45, midpoint: 40, feather: 55 }
     }
   },
