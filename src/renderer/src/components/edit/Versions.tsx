@@ -19,6 +19,8 @@ interface Props {
 export function Versions(p: Props) {
   const [renaming, setRenaming] = useState<{ id: number; name: string } | null>(null)
   const [adding, setAdding] = useState<{ name: string; from: 'current' | 'blank' } | null>(null)
+  /** The version whose × was clicked: asks inline (browser confirm dialogs are blocked in some windows). */
+  const [deleting, setDeleting] = useState<number | null>(null)
   const wrap = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!adding) return
@@ -61,6 +63,16 @@ export function Versions(p: Props) {
               aria-label="Version name"
             />
           </form>
+        ) : deleting === v.id ? (
+          <span key={v.id} className="vs-chip vs-confirm">
+            <span className="vs-q">Delete {v.name}?</span>
+            <button className="vs-yes" disabled={p.busy} onClick={() => (setDeleting(null), p.onDelete(v.id))} aria-label={`Yes, delete ${v.name}`} title="Delete (its exported file, if any, stays in Edited)">
+              <Icon name="check" size={11} />
+            </button>
+            <button className="vs-x" onClick={() => setDeleting(null)} aria-label="Keep it" title="Keep it">
+              <Icon name="close" size={9} />
+            </button>
+          </span>
         ) : (
           <span key={v.id} className={`vs-chip ${v.active ? 'on' : ''} ${many ? '' : 'solo'}`}>
             <button
@@ -72,7 +84,7 @@ export function Versions(p: Props) {
               {v.name}
             </button>
             {many && (
-              <button className="vs-x" disabled={p.busy} onClick={() => confirm(`Delete the version "${v.name}"? Its exported file (if any) stays in Edited.`) && p.onDelete(v.id)} aria-label={`Delete ${v.name}`} title="Delete this version">
+              <button className="vs-x" disabled={p.busy} onClick={() => setDeleting(v.id)} aria-label={`Delete ${v.name}`} title="Delete this version">
                 <Icon name="close" size={9} />
               </button>
             )}

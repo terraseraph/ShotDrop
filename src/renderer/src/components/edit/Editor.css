@@ -359,3 +359,7 @@
 .vs-note { margin: 0; font-size: 11px; color: var(--faint); }
 
 .ed-top-actions .ed-mini { white-space: nowrap; }
+
+.vs-confirm { border-color: rgba(229, 72, 77, 0.5); background: rgba(229, 72, 77, 0.12); }
+.vs-q { padding: 0 6px 0 9px; font-size: 11.5px; color: var(--reject-text); white-space: nowrap; }
+.vs-yes { height: 22px; padding: 0 6px; color: var(--reject-text); }
