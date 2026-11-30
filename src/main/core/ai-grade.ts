@@ -58,13 +58,28 @@ export class AiGrader {
     const models = this.state().models
     if (!models.length) throw new Error('Add an Anthropic or Nous API key to use AI editing')
     const m = models.find((x) => x.id === modelId) ?? models[0]
-    const reply = await callModel(m, this.key(m.provider)!, system, text, jpeg, maxTokens)
-    const match = /\{[\s\S]*\}/.exec(reply)
-    if (!match) throw new Error(`${m.model} didn't return a recipe — try again`)
-    try {
-      return { json: JSON.parse(match[0]), model: m.model }
-    } catch {
-      throw new Error(`Couldn't read ${m.model}'s reply — try again`)
+    // Models sometimes answer in words (or decline): one retry with a firmer reminder, then a message saying why.
+    let r = await callModel(m, this.key(m.provider)!, system, text, jpeg, maxTokens)
+    for (let attempt = 0; ; attempt++) {
+      if (r.stop === 'refusal')
+        throw new Error(`${m.model} declined to edit this photo (its content filter). Try again, or pick another model in the AI settings (⚙).`)
+      const match = /\{[\s\S]*\}/.exec(r.text)
+      if (match) {
+        try {
+          return { json: JSON.parse(match[0]), model: m.model }
+        } catch {
+          /* cut off or malformed: retry below */
+        }
+      }
+      console.warn(`[ai] ${m.model}: no usable JSON (stop: ${r.stop ?? '?'}): ${r.text.slice(0, 200).replace(/\s+/g, ' ')}`)
+      if (attempt >= 1) {
+        if (r.stop === 'max_tokens' || r.stop === 'length') throw new Error(`${m.model} ran out of room before finishing the recipe. Try again, or ask for fewer changes at once.`)
+        const said = r.text.trim().replace(/\s+/g, ' ').slice(0, 140)
+        throw new Error(said ? `${m.model} answered without a recipe: “${said}${r.text.length > 140 ? '…' : ''}”` : `${m.model} didn't return a recipe. Try again.`)
+      }
+      r = await callModel(m, this.key(m.provider)!, system, `${text}
+
+Reply with the JSON object only: no words before or after it.`, jpeg, Math.round(maxTokens * 1.5))
     }
   }
 
@@ -169,7 +184,8 @@ Rules:
 Reply with JSON only, no prose around it:
 {"exposure": 0.3, "temp": 20, "tint": -5, "contrast": -10, "highlights": -20, "shadows": 20, "whites": 0, "blacks": 5, "vibrance": 10, "saturation": 0, "hsl": {"orange": {"s": -5, "l": 8}}, "grade": {"highlights": {"hue": 40, "sat": 12}}, "glow": 10, "reason": "..."}`
 
-async function callModel(m: AiModel, key: string, system: string, text: string, jpeg: Buffer, maxTokens = 1500): Promise<string> {
+/** One request; returns the reply text and why it stopped ('end_turn', 'max_tokens', 'refusal', 'length'...). */
+async function callModel(m: AiModel, key: string, system: string, text: string, jpeg: Buffer, maxTokens = 1500): Promise<{ text: string; stop?: string }> {
   const b64 = jpeg.toString('base64')
   const signal = AbortSignal.timeout(90_000)
   if (m.provider === 'anthropic') {
@@ -184,9 +200,9 @@ async function callModel(m: AiModel, key: string, system: string, text: string, 
         messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: b64 } }, { type: 'text', text }] }]
       })
     })
-    const data = (await res.json().catch(() => ({}))) as { error?: { message?: string }; content?: { type: string; text?: string }[] }
+    const data = (await res.json().catch(() => ({}))) as { error?: { message?: string }; content?: { type: string; text?: string }[]; stop_reason?: string }
     if (!res.ok) throw new Error(`Anthropic: ${data.error?.message || res.statusText}`)
-    return (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('')
+    return { text: (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join(''), stop: data.stop_reason }
   }
   const res = await fetch(`${nousUrl()}/chat/completions`, {
     method: 'POST',
@@ -206,7 +222,7 @@ async function callModel(m: AiModel, key: string, system: string, text: string, 
   if (!res.ok || data.error) throw new Error(`Nous: ${data.error?.message || data.message || res.statusText}`)
   const choice = data.choices?.[0]
   if (!choice?.message?.content && choice?.finish_reason === 'length') throw new Error(`${m.model} ran out of tokens before answering — try again or pick another model`)
-  return choice?.message?.content ?? ''
+  return { text: choice?.message?.content ?? '', stop: choice?.finish_reason }
 }
 
 const LOOKS_SYSTEM = `You are a photo stylist. Suggest 4 distinct looks that would suit this photo, each as a named style a beginner can pick from a gallery.
