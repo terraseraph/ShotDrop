@@ -202,6 +202,9 @@
 .rt-spot .ring { fill: rgba(91, 167, 247, 0.12); stroke: rgba(255, 255, 255, 0.7); stroke-width: 1.5; cursor: move; }
 .rt-spot.on .ring { stroke: var(--sync); stroke-width: 2; }
 .rt-spot .source { fill: transparent; stroke: var(--sync); stroke-width: 1.5; stroke-dasharray: 4 3; cursor: move; }
+.rt-spot .stretch { fill: var(--sync); stroke: #fff; stroke-width: 2; cursor: grab; }
+.rt-spot .size { fill: #fff; stroke: var(--sync); stroke-width: 2; cursor: ew-resize; }
+.rt-overlay.adding .stretch, .rt-overlay.adding .size { cursor: crosshair; }
 .rt-spot .link { stroke: var(--sync); stroke-width: 1; stroke-dasharray: 2 3; pointer-events: none; }
 .edit-row.mobile .lk-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 

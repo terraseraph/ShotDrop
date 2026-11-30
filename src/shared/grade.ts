@@ -71,7 +71,11 @@ export interface Radial {
 /** Spot heal: replaces a small round area with a patch from a nearby source spot. */
 /** Spot fix. 'heal' copies a nearby patch (sx, sy), colour-matched by `g`; 'fill' paints the area in from its own
  *  surroundings (best for flat areas: walls, sky, plain fabric). */
-export interface Spot { x: number; y: number; r: number; sx: number; sy: number; mode?: 'heal' | 'fill'; g?: [number, number, number]; off?: boolean }
+export interface Spot {
+  x: number; y: number; r: number; sx: number; sy: number; mode?: 'heal' | 'fill'; g?: [number, number, number]; off?: boolean
+  /** Oval: stretch (the long axis is r * e, 1..8) and the long axis' angle in degrees (0 = horizontal, y down). */
+  e?: number; a?: number
+}
 
 /** A dodge (amount > 0, lighten) or burn (amount < 0, darken) brush stroke. Points normalised like Radial x/y. */
 export interface Stroke { pts: [number, number][]; r: number; amount: number; soft?: number; off?: boolean }
@@ -169,6 +173,12 @@ export function sanitize(r: unknown): Recipe {
         const o: Spot = { ...sp, sx: num(p.sx, 0, 1) ?? src.sx, sy: num(p.sy, 0, 1) ?? src.sy }
         if (p.mode === 'fill') o.mode = 'fill'
         if (p.off === true) o.off = true
+        const e = num(p.e, 1, 8)
+        if (e !== undefined && e > 1.02) {
+          o.e = e
+          const a = num(p.a, -180, 180)
+          if (a) o.a = a
+        }
         if (Array.isArray(p.g) && p.g.length === 3) o.g = [num(p.g[0], 0.4, 2.5) ?? 1, num(p.g[1], 0.4, 2.5) ?? 1, num(p.g[2], 0.4, 2.5) ?? 1]
         return o
       })
@@ -369,7 +379,7 @@ export interface Prepared {
    *  clarity, blur, tint, 0 | colour wash r, g, b offsets (luminance-neutral, already scaled), 0. */
   locals: Float32Array
   localCount: number
-  /** Spots, SPOT_STRIDE floats each: x, y, r, mode (0 heal, 1 fill) | sx, sy, 0, 0 | gain r, g, b, 0 (three vec4s). */
+  /** Spots, SPOT_STRIDE floats each: x, y, r, mode (0 heal, 1 fill) | sx, sy, stretch, angle (radians) | gain r, g, b, 0 (three vec4s). */
   spots: Float32Array
   spotCount: number
   sharpen: number // 0..1
@@ -409,7 +419,7 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
   )
   const spots = new Float32Array(MAX_SPOTS * SPOT_STRIDE)
   const sp = (rc.spots ?? []).filter((x) => !x.off)
-  sp.forEach((p, i) => spots.set([p.x, p.y, p.r, p.mode === 'fill' ? 1 : 0, p.sx, p.sy, 0, 0, ...(p.g ?? [1, 1, 1]), 0], i * SPOT_STRIDE))
+  sp.forEach((p, i) => spots.set([p.x, p.y, p.r, p.mode === 'fill' ? 1 : 0, p.sx, p.sy, p.e ?? 1, ((p.a ?? 0) * Math.PI) / 180, ...(p.g ?? [1, 1, 1]), 0], i * SPOT_STRIDE))
   const v = rc.vignette
   const detail = !!rc.sharpen || !!rc.clarity || !!rc.glow || ls.some((l) => l.clarity || l.blur)
   return {
@@ -500,13 +510,17 @@ export function spotPixel(p: Prepared, px: number, py: number, w: number, h: num
   const long = Math.max(w, h), S = p.spots
   for (let i = 0; i < p.spotCount; i++) {
     const o = i * SPOT_STRIDE, R = S[o + 2] * long, cx = S[o] * w, cy = S[o + 1] * h
-    const d = Math.hypot(px - cx, py - cy) / R
+    // Oval: distance in the spot's own axes, the long one stretched by e.
+    const e = Math.max(1, S[o + 6]), ca = Math.cos(S[o + 7]), sa = Math.sin(S[o + 7])
+    const dx = px - cx, dy = py - cy
+    const d = Math.hypot((dx * ca + dy * sa) / (R * e), (-dx * sa + dy * ca) / R)
     if (d >= 1) continue
     let r = 0, g = 0, b = 0
     if (S[o + 3] > 0.5) {
       let ws = 0
       for (let k = 0; k < FILL_SAMPLES; k++) {
-        const a = (k / FILL_SAMPLES) * Math.PI * 2, rx = cx + Math.cos(a) * R * 1.15, ry = cy + Math.sin(a) * R * 1.15
+        const a = (k / FILL_SAMPLES) * Math.PI * 2, lu = Math.cos(a) * R * e * 1.15, lv = Math.sin(a) * R * 1.15
+        const rx = cx + lu * ca - lv * sa, ry = cy + lu * sa + lv * ca
         const dd = (px - rx) * (px - rx) + (py - ry) * (py - ry) + 1e-3 * R * R
         const wt = 1 / dd
         sample(rx, ry, ringTmp)
@@ -537,16 +551,20 @@ export function spotPixel(p: Prepared, px: number, py: number, w: number, h: num
  * (so wall heals from wall, not from hair beside it), preferring calm patches; then the colour gain that matches the
  * copied patch to where it lands. `sample` reads linear RGB at image pixels of a w x h image.
  */
-export function planSpot(sp: { x: number; y: number; r: number; sx?: number; sy?: number }, w: number, h: number, sample: Sampler, keepSource = false): { sx: number; sy: number; g: [number, number, number] } {
+export function planSpot(sp: { x: number; y: number; r: number; sx?: number; sy?: number; e?: number; a?: number }, w: number, h: number, sample: Sampler, keepSource = false): { sx: number; sy: number; g: [number, number, number] } {
   const long = Math.max(w, h), R = Math.max(1.5, sp.r * long), cx = sp.x * w, cy = sp.y * h
   const t = new Float32Array(3)
+  // Points in the spot's own (oval) shape: (u, v) on the unit circle -> image pixels around (x, y).
+  const E = Math.max(1, sp.e ?? 1), an = ((sp.a ?? 0) * Math.PI) / 180, ca = Math.cos(an), sa = Math.sin(an)
+  const at = (x: number, y: number, u: number, v: number): [number, number] => [x + u * R * E * ca - v * R * sa, y + u * R * E * sa + v * R * ca]
   const RING = 24
   const ring = (x: number, y: number): Float32Array => {
     const v = new Float32Array(RING * 2 * 3)
     for (let j = 0; j < 2; j++)
       for (let k = 0; k < RING; k++) {
-        const a = (k / RING) * Math.PI * 2, rr = R * (j ? 1.6 : 1.15)
-        sample(Math.min(w - 1, Math.max(0, x + Math.cos(a) * rr)), Math.min(h - 1, Math.max(0, y + Math.sin(a) * rr)), t)
+        const a = (k / RING) * Math.PI * 2, s = j ? 1.6 : 1.15
+        const [qx, qy] = at(x, y, Math.cos(a) * s, Math.sin(a) * s)
+        sample(Math.min(w - 1, Math.max(0, qx)), Math.min(h - 1, Math.max(0, qy)), t)
         v.set([Math.sqrt(t[0]), Math.sqrt(t[1]), Math.sqrt(t[2])], (j * RING + k) * 3)
       }
     return v
@@ -555,8 +573,9 @@ export function planSpot(sp: { x: number; y: number; r: number; sx?: number; sy?
     let s = 0, s2 = 0
     const n = 13
     for (let k = 0; k < n; k++) {
-      const a = k * 2.399963, rr = R * 0.85 * Math.sqrt((k + 0.5) / n)
-      sample(x + Math.cos(a) * rr, y + Math.sin(a) * rr, t)
+      const a = k * 2.399963, rr = 0.85 * Math.sqrt((k + 0.5) / n)
+      const [qx, qy] = at(x, y, Math.cos(a) * rr, Math.sin(a) * rr)
+      sample(qx, qy, t)
       const l = Math.sqrt(lum(t[0], t[1], t[2]))
       s += l
       s2 += l * l
@@ -564,12 +583,14 @@ export function planSpot(sp: { x: number; y: number; r: number; sx?: number; sy?
     return Math.sqrt(Math.max(0, s2 / n - (s / n) * (s / n)))
   }
   const target = ring(cx, cy)
-  let best = { x: sp.sx !== undefined ? sp.sx * w : cx + R * 2.4, y: sp.sy !== undefined ? sp.sy * h : cy, cost: Infinity }
+  const side = at(cx, cy, 0, 2.4)
+  let best = { x: sp.sx !== undefined ? sp.sx * w : side[0], y: sp.sy !== undefined ? sp.sy * h : side[1], cost: Infinity }
   if (!keepSource) {
-    const m = R * 1.7
+    const m = R * E * 1.7
+    // Candidates on growing ovals of the spot's own shape: an oval's source sits beside it, never overlapping.
     for (const dist of [2.2, 3, 4, 5.5])
       for (let k = 0; k < 16; k++) {
-        const a = (k / 16) * Math.PI * 2, x = cx + Math.cos(a) * R * dist, y = cy + Math.sin(a) * R * dist
+        const a = (k / 16) * Math.PI * 2, [x, y] = at(cx, cy, Math.cos(a) * dist, Math.sin(a) * dist)
         if (x < m || y < m || x > w - m || y > h - m) continue
         const c = ring(x, y)
         let e = 0
@@ -582,8 +603,8 @@ export function planSpot(sp: { x: number; y: number; r: number; sx?: number; sy?
   const mean = (x: number, y: number): [number, number, number] => {
     const acc = [0, 0, 0]
     for (let k = 0; k < RING; k++) {
-      const a = (k / RING) * Math.PI * 2
-      sample(Math.min(w - 1, Math.max(0, x + Math.cos(a) * R * 1.15)), Math.min(h - 1, Math.max(0, y + Math.sin(a) * R * 1.15)), t)
+      const a = (k / RING) * Math.PI * 2, [qx, qy] = at(x, y, Math.cos(a) * 1.15, Math.sin(a) * 1.15)
+      sample(Math.min(w - 1, Math.max(0, qx)), Math.min(h - 1, Math.max(0, qy)), t)
       acc[0] += t[0]
       acc[1] += t[1]
       acc[2] += t[2]

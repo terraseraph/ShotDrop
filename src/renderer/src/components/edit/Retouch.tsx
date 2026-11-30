@@ -186,12 +186,25 @@ export function RetouchPanel(p: PanelProps) {
             fmt={(v) => `${(v / 10).toFixed(1)}%`}
             onChange={(v) => setSpot(p.sel!.i, { r: v / 1000 })}
           />
+          <Slider
+            label="Stretch"
+            value={sp.e ?? 1}
+            min={1}
+            max={8}
+            step={0.05}
+            reset={1}
+            fmt={(v) => (v <= 1.02 ? 'Round' : `${v.toFixed(1)}×`)}
+            onChange={(v) => setSpot(p.sel!.i, v <= 1.02 ? { e: undefined, a: undefined } : { e: v })}
+          />
+          {(sp.e ?? 1) > 1.02 && (
+            <Slider label="Angle" value={sp.a ?? 0} min={-90} max={90} reset={0} fmt={(v) => `${Math.round(v)}°`} onChange={(v) => setSpot(p.sel!.i, { a: v })} />
+          )}
           {sp.mode !== 'fill' && (
             <>
               <button className="tb rt-find" disabled={!p.sampler} onClick={() => p.sampler && setSpot(p.sel!.i, planSpot(sp, p.sampler.w, p.sampler.h, p.sampler.sample))}>
                 <Icon name="refresh" size={13} /> Find a better source
               </button>
-              <p className="rt-hint">Or drag the dashed circle to choose where the patch comes from.</p>
+              <p className="rt-hint">Or drag the dashed outline to choose where the patch comes from. Drag the blue dot on the spot to stretch it into an oval.</p>
             </>
           )}
         </div>
@@ -238,7 +251,7 @@ interface OverlayProps {
   auto?: boolean
 }
 
-type Drag = { what: 'center' | 'edge' | 'spot' | 'source'; kind: 'local' | 'spot'; i: number }
+type Drag = { what: 'center' | 'edge' | 'spot' | 'source' | 'stretch' | 'size'; kind: 'local' | 'spot'; i: number }
 
 /** Handles for the radials, spot fixes and dodge & burn strokes, drawn over the photo where object-fit: contain puts it. */
 export function RetouchOverlay(o: OverlayProps) {
@@ -337,6 +350,13 @@ export function RetouchOverlay(o: OverlayProps) {
         spots: (r.spots ?? []).map((s, j) => {
           if (j !== d.i) return s
           if (d.what === 'source') return { ...s, sx: cx, sy: cy }
+          // The stretch handle sets the oval's length and angle; the side handle its width.
+          const px = (x - s.x) * dw, py = (y - s.y) * dh, dist = Math.hypot(px, py)
+          if (d.what === 'stretch') {
+            const e = Math.min(8, Math.max(1, dist / (s.r * long)))
+            return e < 1.05 ? { ...s, e: undefined, a: undefined } : { ...s, e: Math.round(e * 100) / 100, a: Math.round((Math.atan2(py, px) * 180) / Math.PI) }
+          }
+          if (d.what === 'size') return { ...s, r: Math.min(0.08, Math.max(0.003, dist / long)) }
           return { ...s, x: cx, y: cy, sx: clamp01(s.sx + (cx - s.x)), sy: clamp01(s.sy + (cy - s.y)) }
         })
       }
@@ -408,12 +428,26 @@ export function RetouchOverlay(o: OverlayProps) {
       {size.cw > 0 &&
         (o.recipe.spots ?? []).map((s, i) => {
           const on = o.sel?.kind === 'spot' && o.sel.i === i
-          const R = Math.max(4, s.r * long)
+          const R = Math.max(4, s.r * long), E = s.e ?? 1, ang = s.a ?? 0, rad = (ang * Math.PI) / 180
+          const ca = Math.cos(rad), sa = Math.sin(rad)
+          const oval = (x: number, y: number, cls: string, d: Drag) => (
+            <ellipse cx={x} cy={y} rx={R * E} ry={R} transform={`rotate(${ang} ${x} ${y})`} className={cls} onPointerDown={start(d)} />
+          )
           return (
             <g key={`s${i}`} className={`rt-spot ${on ? 'on' : ''} ${s.mode === 'fill' ? 'fill' : ''}`}>
               {on && s.mode !== 'fill' && <line x1={X(s.x)} y1={Y(s.y)} x2={X(s.sx)} y2={Y(s.sy)} className="link" />}
-              {on && s.mode !== 'fill' && <circle cx={X(s.sx)} cy={Y(s.sy)} r={R} className="source" onPointerDown={start({ what: 'source', kind: 'spot', i })} />}
-              <circle cx={X(s.x)} cy={Y(s.y)} r={R} className="ring" onPointerDown={start({ what: 'spot', kind: 'spot', i })} />
+              {on && s.mode !== 'fill' && oval(X(s.sx), Y(s.sy), 'source', { what: 'source', kind: 'spot', i })}
+              {oval(X(s.x), Y(s.y), 'ring', { what: 'spot', kind: 'spot', i })}
+              {on && (
+                <>
+                  <circle cx={X(s.x) + R * E * ca} cy={Y(s.y) + R * E * sa} r={5.5} className="stretch" onPointerDown={start({ what: 'stretch', kind: 'spot', i })}>
+                    <title>Drag to stretch into an oval and turn it</title>
+                  </circle>
+                  <circle cx={X(s.x) - R * sa} cy={Y(s.y) + R * ca} r={4.5} className="size" onPointerDown={start({ what: 'size', kind: 'spot', i })}>
+                    <title>Drag to change the width</title>
+                  </circle>
+                </>
+              )}
             </g>
           )
         })}

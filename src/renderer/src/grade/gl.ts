@@ -111,7 +111,10 @@ void main() {
     vec4 a = uSpots[i * 3], b = uSpots[i * 3 + 1], g = uSpots[i * 3 + 2];
     vec2 cen = a.xy * uSize;
     float R = a.z * longE;
-    float d = length(p - cen) / R;
+    // oval: distance in the spot's own axes, the long one stretched by b.z (angle b.w)
+    float e = max(b.z, 1.0), ca = cos(b.w), sa = sin(b.w);
+    vec2 dl = p - cen;
+    float d = length(vec2((dl.x * ca + dl.y * sa) / (R * e), (-dl.x * sa + dl.y * ca) / R));
     if (d >= 1.0) continue;
     vec3 src;
     if (a.w > 0.5) {
@@ -120,7 +123,8 @@ void main() {
       float ws = 0.0;
       for (int k = 0; k < ${FILL_SAMPLES}; k++) {
         float ang = float(k) / ${FILL_SAMPLES}.0 * 6.28318530718;
-        vec2 rp = cen + vec2(cos(ang), sin(ang)) * R * 1.15;
+        vec2 lu = vec2(cos(ang) * R * e, sin(ang) * R) * 1.15;
+        vec2 rp = cen + vec2(lu.x * ca - lu.y * sa, lu.x * sa + lu.y * ca);
         vec2 dv = p - rp;
         float wt = 1.0 / (dot(dv, dv) + 1e-3 * R * R);
         acc += texture(uImg, rp / uSize).rgb * wt;

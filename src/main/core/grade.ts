@@ -605,8 +605,10 @@ async function annotate(jpeg: Buffer, tools: Recipe | null, grid: boolean): Prom
     labels += tag(l.x * W + 4, l.y * H - 4, `L${i + 1}`, '#f2b134')
   })
   tools?.spots?.forEach((sp, i) => {
-    shapes += `<circle cx="${sp.x * W}" cy="${sp.y * H}" r="${Math.max(4, sp.r * long)}" fill="none" stroke="#5ba7f7" stroke-width="2"/>`
-    if (sp.mode !== 'fill') shapes += `<line x1="${sp.x * W}" y1="${sp.y * H}" x2="${sp.sx * W}" y2="${sp.sy * H}" stroke="#5ba7f7" stroke-dasharray="3 3"/><circle cx="${sp.sx * W}" cy="${sp.sy * H}" r="${Math.max(4, sp.r * long)}" fill="none" stroke="#5ba7f7" stroke-dasharray="3 3"/>`
+    const R = Math.max(4, sp.r * long), oval = (x: number, y: number, dash: string): string =>
+      `<ellipse cx="${x}" cy="${y}" rx="${R * (sp.e ?? 1)}" ry="${R}" transform="rotate(${sp.a ?? 0} ${x} ${y})" fill="none" stroke="#5ba7f7" stroke-width="2" stroke-dasharray="${dash}"/>`
+    shapes += oval(sp.x * W, sp.y * H, '0')
+    if (sp.mode !== 'fill') shapes += `<line x1="${sp.x * W}" y1="${sp.y * H}" x2="${sp.sx * W}" y2="${sp.sy * H}" stroke="#5ba7f7" stroke-dasharray="3 3"/>` + oval(sp.sx * W, sp.sy * H, '3 3')
     labels += tag(sp.x * W + 6, sp.y * H + 4, `S${i + 1}`, '#5ba7f7')
   })
   tools?.strokes?.forEach((st, i) => {
