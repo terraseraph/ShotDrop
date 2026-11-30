@@ -7,7 +7,7 @@ import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from 
 import { Icon } from './Icon'
 import { Slider } from './edit/Slider'
 import { ChipDial, type DialParam } from './edit/Dial'
-import { Assistant, type Turn } from './edit/Assistant'
+import { Assistant, type AssistantHandle, type Turn } from './edit/Assistant'
 import { LooksPanel, type AiLook, type WB } from './edit/LooksPanel'
 import { TONES, type Tone } from '@shared/looks'
 import { RetouchOverlay, RetouchPanel, type Adding, type Brush, type Sel } from './edit/Retouch'
@@ -31,7 +31,6 @@ const MODEL_KEY = 'shotdrop.edit.model'
 const CONSENT_KEY = 'shotdrop.edit.aiConsent'
 const TOOL_KEY = 'shotdrop.edit.tool'
 const VIEW_KEY = 'shotdrop.edit.view'
-const AI_OPEN_KEY = 'shotdrop.edit.aiOpen'
 const CLIP_KEY = 'shotdrop.edit.clipboard'
 const NO_EDIT: Recipe = {}
 const DEFAULT_LOOK = 'Boudoir: warm, flattering skin tones, soft contrast, gentle highlights.'
@@ -98,7 +97,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   })
   const [view, setViewState] = useState<'dial' | 'sliders'>(() => (store.get(VIEW_KEY, 'dial') === 'sliders' ? 'sliders' : 'dial'))
   const [dialSel, setDialSel] = useState<Record<string, string>>({ light: 'exposure', colour: 'temp', detail: 'sharpen' })
-  const [aiOpen, setAiOpenState] = useState(() => store.get(AI_OPEN_KEY, '1') === '1')
+  const aiBar = useRef<AssistantHandle>(null)
   const [turns, setTurns] = useState<(Turn & { before: Recipe })[]>([])
   const [applied, setApplied] = useState<string | null>(null)
   const [lookRec, setLookRec] = useState<Recipe>({})
@@ -136,10 +135,6 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const setView = (v: 'dial' | 'sliders'): void => {
     setViewState(v)
     store.set(VIEW_KEY, v)
-  }
-  const setAiOpen = (o: boolean): void => {
-    setAiOpenState(o)
-    store.set(AI_OPEN_KEY, o ? '1' : '0')
   }
   const resetLook = (r: Recipe): void => {
     setWb({ temp: r.temp ?? 0, tint: r.tint ?? 0 })
@@ -568,8 +563,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   }
 
   // ---- keyboard: \ hold to compare, Y split, Alt+1..6 tools, Ctrl+Z / Ctrl+Shift+Z, Ctrl+Shift+C / V, A assistant, Esc
-  const keyRef = useRef({ undo, redo, copySettings, pasteSettings, setTool, tool, aiOpen, setAiOpen })
-  keyRef.current = { undo, redo, copySettings, pasteSettings, setTool, tool, aiOpen, setAiOpen }
+  const keyRef = useRef({ undo, redo, copySettings, pasteSettings, setTool, tool })
+  keyRef.current = { undo, redo, copySettings, pasteSettings, setTool, tool }
   useEffect(() => {
     const typing = (e: KeyboardEvent): boolean => !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select')
     const down = (e: KeyboardEvent): void => {
@@ -592,7 +587,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       }
       if (mod || e.altKey) return
       if (e.key === 'y' || e.key === 'Y') return (setSplitOn((v) => !v), stop())
-      if (e.key === 'a' || e.key === 'A') return (k.setAiOpen(!k.aiOpen), stop())
+      if (e.key === 'a' || e.key === 'A') return (aiBar.current?.focus(), stop())
       if (e.key === 'Escape' && k.tool) return (k.setTool(null), stop())
     }
     const up = (e: KeyboardEvent): void => {
@@ -846,31 +841,30 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
           {!splitOn && (
             <div className="edit-hint">{tool === 'local' ? <>Hold <span className="key">\</span> to compare</> : mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}</div>
           )}
-          <Assistant
-            ai={ai}
-            onKeys={setAi}
-            model={model}
-            onModel={(m) => {
-              setModel(m)
-              store.set(MODEL_KEY, m)
-            }}
-            look={look}
-            onLook={(l) => {
-              setLook(l)
-              store.set(LOOK_KEY, l)
-            }}
-            turns={turns}
-            busy={busy === 'ai' || busy === 'auto'}
-            ready={!!work}
-            onAsk={(t, full, passes) => void ask(t, full, passes)}
-            onAuto={() => void runAuto()}
-            onUndo={undoTurn}
-            open={aiOpen}
-            setOpen={setAiOpen}
-            mobile={mobile}
-            toast={toast}
-          />
         </div>
+        <Assistant
+          ref={aiBar}
+          ai={ai}
+          onKeys={setAi}
+          model={model}
+          onModel={(m) => {
+            setModel(m)
+            store.set(MODEL_KEY, m)
+          }}
+          look={look}
+          onLook={(l) => {
+            setLook(l)
+            store.set(LOOK_KEY, l)
+          }}
+          turns={turns}
+          busy={busy === 'ai' || busy === 'auto'}
+          ready={!!work}
+          onAsk={(t, full, passes) => void ask(t, full, passes)}
+          onAuto={() => void runAuto()}
+          onUndo={undoTurn}
+          mobile={mobile}
+          toast={toast}
+        />
       </div>
       {sheet}
       {mobile && dock}

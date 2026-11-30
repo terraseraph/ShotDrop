@@ -247,7 +247,9 @@ export class GradeService {
   async aiEdit(shotId: number, o: { model?: string; look?: string; note?: string; passes?: number }): Promise<GradeState & { passes: number }> {
     const g = await this.aiGrade(shotId, { model: o.model, look: o.look })
     const r = await this.aiRetouch(shotId, { model: o.model, note: o.note, look: o.look, passes: o.passes })
-    const reason = [g.recipe.reason, r.recipe.reason !== g.recipe.reason ? r.recipe.reason : undefined].filter(Boolean).join(' ')
+    // One short line for the AI bar: the first sentence of each step's reason.
+    const first = (t?: string): string | undefined => t?.match(/^.*?[.!?](\s|$)/)?.[0].trim() ?? t
+    const reason = [first(g.recipe.reason), r.recipe.reason !== g.recipe.reason ? first(r.recipe.reason) : undefined].filter(Boolean).join(' ')
     return { ...this.set(shotId, { ...r.recipe, reason }, { by: 'ai', model: r.meta?.model }), passes: r.passes }
   }
 

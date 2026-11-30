@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { api, isRemote, type AiState } from '../../api'
 import { Icon } from '../Icon'
 
-/** One turn of the conversation: what was asked, what the AI did, and the recipe before it (for Undo). */
+/** One turn of the conversation: what was asked, what the AI did (Undo restores the recipe before it). */
 export interface Turn { id: number; ask: string; reply?: string; error?: string; undone?: boolean }
 
 interface Props {
@@ -20,23 +20,24 @@ interface Props {
   onAsk: (text: string, full: boolean, passes: number) => void
   onAuto: () => void
   onUndo: (id: number) => void
-  open: boolean
-  setOpen: (o: boolean) => void
   mobile: boolean
   toast: (t: string, tone?: 'error' | 'info') => void
 }
+
+export interface AssistantHandle { focus: () => void }
 
 const CHIPS = ['Warmer skin', 'Darker background', 'Fix the marks', 'Softer skin', 'More colour', 'More mood', 'Brighter']
 const PASSES_KEY = 'shotdrop.edit.passes'
 
 /**
- * The AI assistant: a separate, unobtrusive panel over the photo that stays open while any tool sheet is open. Tell it
- * what to change; every reply says what it did and can be undone. Collapses to a small pill.
+ * The AI as a slim command bar under the photo: never covers it, there whatever tool sheet is open. The latest reply
+ * shows as one line with Undo; suggestions and the conversation pop up above the bar only while you're typing there or
+ * open History.
  */
-export function Assistant(p: Props) {
+export const Assistant = forwardRef<AssistantHandle, Props>(function Assistant(p, ref) {
   const [text, setText] = useState('')
-  const [moodOpen, setMoodOpen] = useState(false)
-  const [setup, setSetup] = useState(false)
+  const [pop, setPop] = useState<'none' | 'suggest' | 'history' | 'settings'>('none')
+  const [hideLast, setHideLast] = useState<number | null>(null)
   const [provider, setProvider] = useState<'anthropic' | 'nous'>('anthropic')
   const [key, setKey] = useState('')
   const [passes, setPasses] = useState(() => {
@@ -46,25 +47,46 @@ export function Assistant(p: Props) {
       return 2
     }
   })
+  const input = useRef<HTMLInputElement>(null)
+  const bar = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const models = p.ai?.models ?? []
   const none = p.ai !== null && models.length === 0
+  const last = [...p.turns].reverse().find((t) => t.reply || t.error)
+  const shown = p.turns.filter((t) => t.reply || t.error).length
 
+  useImperativeHandle(ref, () => ({ focus: () => input.current?.focus() }), [])
+
+  // Close the popover on a click elsewhere.
   useEffect(() => {
-    list.current?.scrollTo({ top: list.current.scrollHeight, behavior: 'smooth' })
-  }, [p.turns.length, p.busy])
+    if (pop === 'none') return
+    const off = (e: PointerEvent): void => {
+      if (!bar.current?.contains(e.target as Node)) setPop('none')
+    }
+    window.addEventListener('pointerdown', off)
+    return () => window.removeEventListener('pointerdown', off)
+  }, [pop])
+  useEffect(() => {
+    if (pop === 'history') list.current?.scrollTo({ top: list.current.scrollHeight })
+  }, [pop, p.turns.length])
+  useEffect(() => {
+    if (none) setPop('settings')
+  }, [none])
 
   const send = (t: string, full = false): void => {
     const v = t.trim()
     if (!v && !full) return
     p.onAsk(v || 'Make it look great', full, passes)
     setText('')
+    setPop('none')
+    setHideLast(null)
+    input.current?.blur()
   }
   const saveKey = async (): Promise<void> => {
     try {
       p.onKeys(await api.setAiKey(provider, key))
       setKey('')
-      setSetup(false)
+      setPop('none')
       p.toast('Key saved on this computer')
     } catch (e) {
       p.toast((e as Error).message, 'error')
@@ -72,133 +94,170 @@ export function Assistant(p: Props) {
   }
 
   return (
-    <div className={`as ${p.open ? 'open' : ''} ${p.mobile ? 'mobile' : ''}`} onPointerDown={(e) => e.stopPropagation()}>
-      <AnimatePresence initial={false} mode="popLayout">
-        {!p.open ? (
-          <motion.button
-            key="pill"
-            className={`as-pill ${p.busy ? 'busy' : ''}`}
-            onClick={() => p.setOpen(true)}
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.9 }}
-            title="Ask AI to change something (A)"
+    <div className={`ab ${p.mobile ? 'mobile' : ''}`} ref={bar}>
+      <AnimatePresence initial={false}>
+        {pop !== 'none' && (
+          <motion.div
+            className="ab-pop"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 6 }}
+            transition={{ duration: 0.14 }}
+            onPointerDown={(e) => e.preventDefault()} // keep the input focused while clicking in here
           >
-            {p.busy ? <span className="spin" /> : <Sparkle />} {p.busy ? 'Working…' : 'Ask AI'}
-          </motion.button>
-        ) : (
-          <motion.section
-            key="card"
-            className="as-card"
-            aria-label="AI assistant"
-            initial={{ opacity: 0, y: 10, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.98 }}
-            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-          >
-            <header className="as-head">
-              <span className="as-title"><Sparkle /> AI</span>
-              {models.length > 0 && (
-                <select value={models.some((m) => m.id === p.model) ? p.model : models[0].id} onChange={(e) => p.onModel(e.target.value)} aria-label="AI model">
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>{m.label}</option>
-                  ))}
-                </select>
-              )}
-              <button className={`as-icon ${moodOpen ? 'on' : ''}`} onClick={() => setMoodOpen((o) => !o)} title="Mood to keep">Mood</button>
-              {!isRemote && <button className="as-icon" onClick={() => setSetup((s) => !s)} title="API keys"><Icon name="settings" size={13} /></button>}
-              <button className="as-icon" onClick={() => p.setOpen(false)} aria-label="Hide AI"><Icon name="minus" size={13} /></button>
-            </header>
-
-            <AnimatePresence initial={false}>
-              {moodOpen && (
-                <motion.div className="as-mood" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
-                  <textarea value={p.look} onChange={(e) => p.onLook(e.target.value)} rows={2} maxLength={600} aria-label="Mood to keep" />
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {(none || setup) && isRemote && <p className="as-note">Add an AI key on the ShotDrop computer to use AI here.</p>}
-            {(none || setup) && !isRemote && (
-              <div className="as-keys">
-                {none && <p className="as-note">Add an Anthropic or Nous key to use AI. It stays on this computer.</p>}
-                <div className="as-keys-row">
-                  <select value={provider} onChange={(e) => setProvider(e.target.value as 'anthropic' | 'nous')} aria-label="Provider">
-                    <option value="anthropic">Anthropic{p.ai?.providers.anthropic.configured ? ' ✓' : ''}</option>
-                    <option value="nous">Nous{p.ai?.providers.nous.configured ? ' ✓' : ''}</option>
-                  </select>
-                  <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="API key" autoComplete="off" aria-label="API key" />
-                  <button className="tb" disabled={!key.trim()} onClick={() => void saveKey()}>Save</button>
-                </div>
-              </div>
-            )}
-
-            <div className="as-list" ref={list}>
-              {!p.turns.length && !p.busy && <p className="as-hint">Tell me what to change, or let me do the whole edit. I can see the photo and every tool you've placed.</p>}
-              {p.turns.map((t) => (
-                <div key={t.id} className={`as-turn ${t.undone ? 'undone' : ''}`}>
-                  <div className="as-ask">{t.ask}</div>
-                  {t.reply && (
-                    <div className="as-reply">
-                      <span>{t.reply}</span>
-                      {!t.undone ? <button className="as-undo" onClick={() => p.onUndo(t.id)}>Undo</button> : <em>undone</em>}
-                    </div>
-                  )}
-                  {t.error && <div className="as-reply bad">{t.error}</div>}
-                </div>
-              ))}
-              {p.busy && <div className="as-working"><span className="spin" /> Working on it…</div>}
-            </div>
-
-            <div className="as-chips">
-              <button className="as-chip primary" disabled={!p.ready || p.busy || none} onClick={() => send('', true)} title="A full grade and retouch, with review passes">
-                <Sparkle /> Make it look great
-              </button>
-              <button className="as-chip" disabled={!p.ready || p.busy} onClick={p.onAuto} title="Quick fix without AI: colour cast and exposure">Auto</button>
-              {CHIPS.map((c) => (
-                <button key={c} className="as-chip" disabled={!p.ready || p.busy || none} onClick={() => send(c)}>{c}</button>
-              ))}
-            </div>
-
-            <form
-              className="as-input"
-              onSubmit={(e) => {
-                e.preventDefault()
-                send(text)
-              }}
-            >
-              <input value={text} onChange={(e) => setText(e.target.value)} placeholder="e.g. make the wall darker, warm her skin a little" maxLength={600} disabled={none} aria-label="Ask AI" />
-              <div className="seg as-passes" role="radiogroup" aria-label="Review passes for a full edit" title="Review passes for “Make it look great”">
-                {[1, 2, 3].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    role="radio"
-                    aria-checked={passes === n}
-                    className={passes === n ? 'on' : ''}
-                    onClick={() => {
-                      setPasses(n)
-                      try {
-                        localStorage.setItem(PASSES_KEY, String(n))
-                      } catch {
-                        /* not remembered */
-                      }
-                    }}
-                  >
-                    {n}×
+            {pop === 'suggest' && (
+              <>
+                <div className="ab-chips">
+                  <button className="ab-chip primary" disabled={!p.ready || p.busy || none} onClick={() => send('', true)} title="A full grade and retouch, with review passes">
+                    <Sparkle /> Make it look great
                   </button>
+                  <button className="ab-chip" disabled={!p.ready || p.busy} onClick={() => { setPop('none'); p.onAuto() }} title="Quick fix without AI">Auto</button>
+                  {CHIPS.map((c) => (
+                    <button key={c} className="ab-chip" disabled={!p.ready || p.busy || none} onClick={() => send(c)}>{c}</button>
+                  ))}
+                </div>
+                {shown > 0 && <button className="ab-link" onClick={() => setPop('history')}>Show the conversation ({shown})</button>}
+              </>
+            )}
+            {pop === 'history' && (
+              <div className="ab-list" ref={list}>
+                {!shown && <p className="ab-hint">Nothing yet. Tell me what to change, or let me do the whole edit.</p>}
+                {p.turns.map((t) => (
+                  <div key={t.id} className={`ab-turn ${t.undone ? 'undone' : ''}`}>
+                    <div className="ab-ask">{t.ask}</div>
+                    {t.reply && (
+                      <div className="ab-reply">
+                        <span>{t.reply}</span>
+                        {!t.undone ? <button className="ab-undo" onClick={() => p.onUndo(t.id)}>Undo</button> : <em>undone</em>}
+                      </div>
+                    )}
+                    {t.error && <div className="ab-reply bad">{t.error}</div>}
+                  </div>
                 ))}
               </div>
-              <button className="tb primary" type="submit" disabled={!p.ready || p.busy || none || !text.trim()} aria-label="Send">
-                <Icon name="next" size={14} />
-              </button>
-            </form>
-          </motion.section>
+            )}
+            {pop === 'settings' && (
+              <div className="ab-settings">
+                {models.length > 0 && (
+                  <label>
+                    <span>Model</span>
+                    <select value={models.some((m) => m.id === p.model) ? p.model : models[0].id} onChange={(e) => p.onModel(e.target.value)}>
+                      {models.map((m) => (
+                        <option key={m.id} value={m.id}>{m.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label>
+                  <span>Mood to keep</span>
+                  <textarea value={p.look} onChange={(e) => p.onLook(e.target.value)} rows={2} maxLength={600} />
+                </label>
+                <label>
+                  <span>Review passes for “Make it look great”</span>
+                  <div className="seg ab-passes" role="radiogroup">
+                    {[1, 2, 3].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        role="radio"
+                        aria-checked={passes === n}
+                        className={passes === n ? 'on' : ''}
+                        onClick={() => {
+                          setPasses(n)
+                          try {
+                            localStorage.setItem(PASSES_KEY, String(n))
+                          } catch {
+                            /* not remembered */
+                          }
+                        }}
+                      >
+                        {n}×
+                      </button>
+                    ))}
+                  </div>
+                </label>
+                {isRemote ? (
+                  none && <p className="ab-hint">Add an AI key on the ShotDrop computer to use AI here.</p>
+                ) : (
+                  <div className="ab-keys">
+                    <span>{none ? 'Add an Anthropic or Nous key to use AI. It stays on this computer.' : 'API keys'}</span>
+                    <div className="ab-keys-row">
+                      <select value={provider} onChange={(e) => setProvider(e.target.value as 'anthropic' | 'nous')} aria-label="Provider">
+                        <option value="anthropic">Anthropic{p.ai?.providers.anthropic.configured ? ' ✓' : ''}</option>
+                        <option value="nous">Nous{p.ai?.providers.nous.configured ? ' ✓' : ''}</option>
+                      </select>
+                      <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="API key" autoComplete="off" aria-label="API key" />
+                      <button className="tb" disabled={!key.trim()} onClick={() => void saveKey()}>Save</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </motion.div>
         )}
       </AnimatePresence>
+
+      {/* The latest reply, one line, until dismissed or replaced. */}
+      <AnimatePresence initial={false}>
+        {(p.busy || (last && hideLast !== last.id)) && pop !== 'history' && (
+          <motion.div className={`ab-last ${last?.error && !p.busy ? 'bad' : ''}`} initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}>
+            {p.busy ? (
+              <span className="ab-last-t"><span className="spin" /> Working on it…</span>
+            ) : last ? (
+              <>
+                <span className="ab-last-t" title={last.reply ?? last.error}>{last.undone ? <em className="ab-undone">Undone</em> : null}{last.reply ?? last.error}</span>
+                {last.reply && !last.undone && <button className="ab-undo" onClick={() => p.onUndo(last.id)}>Undo</button>}
+                <button className="ab-x" onClick={() => setHideLast(last.id)} aria-label="Dismiss"><Icon name="close" size={11} /></button>
+              </>
+            ) : null}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <form
+        className="ab-row"
+        onSubmit={(e) => {
+          e.preventDefault()
+          send(text)
+        }}
+      >
+        <span className="ab-spark"><Sparkle /></span>
+        <input
+          ref={input}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onFocus={() => setPop((x) => (x === 'none' ? 'suggest' : x))}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setPop('none')
+              input.current?.blur()
+              e.stopPropagation()
+            }
+          }}
+          placeholder={none ? 'Add an AI key to ask AI' : p.mobile ? 'Ask AI to change something' : 'Ask AI: “darker background, warmer skin”…  (A)'}
+          maxLength={600}
+          disabled={none}
+          aria-label="Ask AI"
+        />
+        {!p.mobile && (
+          <button type="button" className="ab-btn great" disabled={!p.ready || p.busy || none} onClick={() => send('', true)} title="A full grade and retouch">
+            Make it look great
+          </button>
+        )}
+        <button type="button" className={`ab-btn ${pop === 'history' ? 'on' : ''}`} onClick={() => setPop((x) => (x === 'history' ? 'none' : 'history'))} title="Conversation" aria-label="Conversation">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><path d="M4 5h16v11H8l-4 4Z" /></svg>
+          {shown > 0 && <span className="ab-n">{shown}</span>}
+        </button>
+        <button type="button" className={`ab-btn ${pop === 'settings' ? 'on' : ''}`} onClick={() => setPop((x) => (x === 'settings' ? 'none' : 'settings'))} title="AI settings" aria-label="AI settings">
+          <Icon name="settings" size={14} />
+        </button>
+        <button className="ab-send" type="submit" disabled={!p.ready || p.busy || none || !text.trim()} aria-label="Send">
+          <Icon name="next" size={14} />
+        </button>
+      </form>
     </div>
   )
-}
+})
 
 export function Sparkle() {
   return (

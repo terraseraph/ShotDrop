@@ -143,7 +143,7 @@ Sliders (all optional, omit any you leave at 0):
 Rules:
 - Fix technical problems first (colour cast, exposure, clipped highlights), then the look. Skin tones matter most.
 - Be decisive but natural; never make skin orange or grey.
-- "reason": one or two plain sentences, for a beginner, on what you changed and why.
+- "reason": one short plain sentence, for a beginner, on what you changed and why.
 Reply with JSON only, no prose around it:
 {"exposure": 0.3, "temp": 20, "tint": -5, "contrast": -10, "highlights": -20, "shadows": 20, "whites": 0, "blacks": 5, "vibrance": 10, "saturation": 0, "hsl": {"orange": {"s": -5, "l": 8}}, "grade": {"highlights": {"hue": 40, "sat": 12}}, "reason": "..."}`
 
@@ -204,7 +204,7 @@ Tools (all optional; return only what helps, an empty object is fine):
 - "strokes": dodge and burn, up to 10 soft brush strokes [{"pts": [[x,y], ...] (2-12 points along the stroke), "r": brush radius 0.005..0.1 of the long edge, "amount": -60..60 (positive dodges = lightens, negative burns = darkens), "soft": 0..100}]. Classic uses: lift the light side of a face or body contour, deepen shadows along curves to sculpt, darken distracting bright patches. Keep amounts gentle (10-35).
 - "sharpen": 0..100, "clarity": -100..100 (whole photo)
 Keep it subtle and natural. Never place spots on eyes, lips or hair edges. Reply with JSON only:
-{"vignette": {...}, "local": [...], "spots": [...], "strokes": [...], "sharpen": 0, "done": false, "reason": "one or two plain sentences for a beginner"}`
+{"vignette": {...}, "local": [...], "spots": [...], "strokes": [...], "sharpen": 0, "done": false, "reason": "one short plain sentence for a beginner"}`
 
 const REFINE_SYSTEM = `You are editing a photo together with a photographer who doesn't know how to edit. They tell you what to change in plain words; you return the COMPLETE updated recipe. Start from the current recipe, change only what the request needs, and keep every other value exactly as it is (copy it through), including all local tools you aren't asked to change.
 Recipe fields (omit a field to remove it):
