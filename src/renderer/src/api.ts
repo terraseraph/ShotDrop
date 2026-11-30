@@ -5,6 +5,7 @@ import type { LibraryMeta } from '@shared/remote'
 import type { Recipe, RecipeMeta } from '@shared/grade'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
+export interface Preset { id: number; name: string; recipe: Recipe }
 export interface AiModel { id: string; provider: 'anthropic' | 'nous'; model: string; label: string }
 export interface AiState { providers: Record<'anthropic' | 'nous', { configured: boolean; fromEnv: boolean }>; models: AiModel[] }
 
@@ -181,6 +182,11 @@ export const api = {
   /** Browsers and phones: the full-size edit as a download. */
   gradeDownloadUrl: (id: number, format: 'jpeg' | 'tiff') => withKey(`${base}/api/shots/${id}/grade/download?format=${format}`),
   edited: () => req<number[]>('GET', '/api/grade/edited'),
+  aiLooks: (id: number, b: { model?: string }) => req<{ looks: { name: string; description: string; recipe: Recipe }[]; model: string }>('POST', `/api/shots/${id}/grade/ai-looks`, b),
+  aiRetouch: (id: number, b: { model?: string; note?: string }) => req<GradeState>('POST', `/api/shots/${id}/grade/ai-retouch`, b),
+  presets: () => req<Preset[]>('GET', '/api/grade/presets'),
+  addPreset: (name: string, recipe: Recipe) => req<Preset>('POST', '/api/grade/presets', { name, recipe }),
+  deletePreset: (pid: number) => req<{ ok: boolean }>('DELETE', `/api/grade/presets/${pid}`),
   aiState: () => req<AiState>('GET', '/api/grade/ai'),
   setAiKey: (provider: 'anthropic' | 'nous', key: string) => req<AiState>('PUT', '/api/grade/ai', { provider, key }),
   async working(id: number, signal?: AbortSignal): Promise<ArrayBuffer> {

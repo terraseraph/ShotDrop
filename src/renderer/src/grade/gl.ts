@@ -1,13 +1,37 @@
-// WebGL2 port of src/shared/grade.ts's applyPixel(): the same Prepared values go in as uniforms and a tone LUT
-// texture, so the live preview matches the CPU export. Keep the two in step line for line.
-import { TONE_LUT_SIZE, type Prepared } from '@shared/grade'
+// WebGL2 port of src/shared/grade.ts: the same Prepared values go in as uniforms and a tone LUT texture, so the live
+// preview matches the CPU export. Keep the two in step.
+//
+// Passes: grade (spot heal, radials, the per-pixel pipeline) -> D (RGBA8, image size)
+//         [detail only] D -> small blur Bs (full size); D -> quarter size -> large blur Bl
+//         final: detail (sharpen, clarity, local blur) + vignette -> canvas
+import { LOCAL_STRIDE, MAX_LOCAL, MAX_SPOTS, SIGMA_LARGE, SIGMA_SMALL, TONE_LUT_SIZE, type Prepared } from '@shared/grade'
 
-const VERT = `#version 300 es
+// Source image rows are top-first; flip once when reading it so every framebuffer after is upright GL-style.
+const VERT_FLIP = `#version 300 es
 in vec2 aPos;
 out vec2 vUv;
 void main() { vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5); gl_Position = vec4(aPos, 0.0, 1.0); }`
+const VERT = `#version 300 es
+in vec2 aPos;
+out vec2 vUv;
+void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`
 
-const FRAG = `#version 300 es
+const L4 = (MAX_LOCAL * LOCAL_STRIDE) / 4
+
+const COMMON = `
+float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+uniform vec2 uSize;
+uniform vec4 uLocals[${L4}];
+uniform int uLocalCount;
+// Weight of radial i at image-space pixel p (y down), as radialMask() in grade.ts.
+float radial(int i, vec2 p) {
+  vec4 a = uLocals[i * 3], b = uLocals[i * 3 + 1];
+  float d = length(p - a.xy * uSize) / (a.z * max(uSize.x, uSize.y));
+  float m = a.w > 0.0 ? 1.0 - smoothstep(1.0 - a.w, 1.0, d) : (d <= 1.0 ? 1.0 : 0.0);
+  return b.x > 0.5 ? 1.0 - m : m;
+}`
+
+const FRAG_GRADE = `#version 300 es
 precision highp float;
 precision highp int;
 in vec2 vUv;
@@ -21,12 +45,14 @@ uniform float uVib;
 uniform float uSat;
 uniform vec3 uWheels[3];
 uniform float uBal;
+uniform vec4 uSpots[${MAX_SPOTS * 2}];
+uniform int uSpotCount;
+${COMMON}
 
 float toSrgb(float v) { return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055; }
 float sh(float v) { return v < 0.8 ? v : 0.8 + 0.2 * (1.0 - exp(-(v - 0.8) / 0.2)); }
 float T(float x) { return texelFetch(uTone, ivec2(int(floor(clamp(x, 0.0, 1.0) * ${TONE_LUT_SIZE - 1}.0 + 0.5)), 0), 0).r; }
 float hueDist(float a, float b) { float d = mod(abs(a - b), 360.0); return d > 180.0 ? 360.0 - d : d; }
-float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 vec3 rgbToHsl(vec3 c) {
   float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)), l = (mx + mn) * 0.5;
@@ -48,10 +74,10 @@ vec3 hslToRgb(float h, float s, float l) {
   return vec3(hue2(p, q, h + 1.0 / 3.0), hue2(p, q, h), hue2(p, q, h - 1.0 / 3.0));
 }
 
-vec3 grade(vec3 c) {
-  c *= uGains;
+vec3 grade(vec3 c, vec3 gm, float satMul) {
+  c *= uGains * gm;
   c = vec3(T(toSrgb(sh(max(c.r, 0.0)))), T(toSrgb(sh(max(c.g, 0.0)))), T(toSrgb(sh(max(c.b, 0.0)))));
-  if (uBandCount > 0 || uVib != 0.0 || uSat != 1.0) {
+  if (uBandCount > 0 || uVib != 0.0 || uSat != 1.0 || satMul != 1.0) {
     vec3 hsl = rgbToHsl(c);
     float h = hsl.x, s = hsl.y, l = hsl.z, dh = 0.0, ds = 0.0, dl = 0.0;
     for (int i = 0; i < 8; i++) {
@@ -65,7 +91,7 @@ vec3 grade(vec3 c) {
     l = clamp(l + (dl / 100.0) * 0.25 * min(1.0, s * 2.0) * (1.0 - abs(2.0 * l - 1.0)), 0.0, 1.0);
     float skin = max(0.0, 1.0 - hueDist(h, 25.0) / 35.0);
     s *= 1.0 + uVib * (1.0 - clamp(s, 0.0, 1.0)) * (1.0 - 0.6 * skin);
-    s = clamp(s * uSat, 0.0, 1.0);
+    s = clamp(s * uSat * satMul, 0.0, 1.0);
     c = hslToRgb(h, s, l);
   }
   float y = lum(c) - uBal;
@@ -74,7 +100,100 @@ vec3 grade(vec3 c) {
 }
 
 void main() {
-  outColor = vec4(grade(texture(uImg, vUv).rgb), 1.0);
+  vec2 p = vUv * uSize; // image pixels, y down
+  vec3 c = texture(uImg, vUv).rgb;
+  // spot heal (healSource in grade.ts): first spot that covers this pixel
+  float longE = max(uSize.x, uSize.y);
+  for (int i = 0; i < ${MAX_SPOTS}; i++) {
+    if (i >= uSpotCount) break;
+    vec4 a = uSpots[i * 2], b = uSpots[i * 2 + 1];
+    float d = length(p - a.xy * uSize) / (a.z * longE);
+    if (d >= 1.0) continue;
+    vec3 src = texture(uImg, vUv + (b.xy - a.xy)).rgb;
+    c = mix(c, src, 1.0 - smoothstep(0.6, 1.0, d));
+    break;
+  }
+  // radials (localMods in grade.ts): exposure, temperature, saturation
+  vec3 gm = vec3(1.0);
+  float satMul = 1.0;
+  for (int i = 0; i < ${MAX_LOCAL}; i++) {
+    if (i >= uLocalCount) break;
+    float k = radial(i, p);
+    if (k <= 0.0) continue;
+    vec4 b = uLocals[i * 3 + 1];
+    float ex = exp2(b.y * k), t = (b.z / 100.0) * k;
+    vec3 w = vec3(exp2(0.9 * t), 1.0, exp2(-0.9 * t));
+    gm *= ex * w / lum(w);
+    satMul *= 1.0 + (b.w / 100.0) * k;
+  }
+  outColor = vec4(grade(c, gm, satMul), 1.0);
+}`
+
+const FRAG_BLUR = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uSrc;
+uniform vec2 uStep;
+uniform float uSigma;
+void main() {
+  vec3 acc = vec3(0.0);
+  float wsum = 0.0;
+  float reach = ceil(uSigma * 3.0);
+  for (int i = -16; i <= 16; i++) {
+    float f = float(i);
+    if (abs(f) > reach) continue;
+    float w = exp(-f * f / (2.0 * uSigma * uSigma));
+    acc += texture(uSrc, vUv + uStep * f).rgb * w;
+    wsum += w;
+  }
+  outColor = vec4(acc / wsum, 1.0);
+}`
+
+const FRAG_COPY = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uSrc;
+void main() { outColor = texture(uSrc, vUv); }`
+
+const FRAG_FINAL = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uD;
+uniform sampler2D uBs;
+uniform sampler2D uBl;
+uniform int uDetail;
+uniform float uSharpen;
+uniform float uClarity;
+uniform vec3 uVig;
+${COMMON}
+void main() {
+  vec3 c = texture(uD, vUv).rgb;
+  vec2 img = vec2(vUv.x, 1.0 - vUv.y); // image coordinates, y down
+  if (uDetail == 1) {
+    vec3 bs = texture(uBs, vUv).rgb, bl = texture(uBl, vUv).rgb;
+    float cl = uClarity, blur = 0.0;
+    for (int i = 0; i < ${MAX_LOCAL}; i++) {
+      if (i >= uLocalCount) break;
+      float k = radial(i, img * uSize);
+      vec4 e = uLocals[i * 3 + 2];
+      cl += (e.x / 100.0) * k;
+      blur += (e.y / 100.0) * k;
+    }
+    float y = lum(c), mid = 1.0 - (2.0 * y - 1.0) * (2.0 * y - 1.0);
+    c += uSharpen * 1.5 * (c - bs) + cl * 0.8 * mid * (c - bl);
+    c = mix(c, bl, min(1.0, blur));
+  }
+  if (uVig.x != 0.0) {
+    vec2 d = (img - 0.5) * 2.0;
+    float rr = sqrt(dot(d, d) / 2.0);
+    float e = smoothstep(uVig.y, min(1.4, uVig.y + max(0.05, uVig.z)), rr);
+    c = uVig.x < 0.0 ? c * (1.0 + uVig.x * e) : c + (1.0 - c) * uVig.x * e;
+  }
+  outColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }`
 
 /** Half-float bits for a 0..1+ value (no NaN/inf handling needed for image data). */
@@ -83,9 +202,9 @@ const u32 = new Uint32Array(f32.buffer)
 function toHalf(v: number): number {
   f32[0] = v
   const x = u32[0], sign = (x >>> 16) & 0x8000
-  let e = ((x >>> 23) & 0xff) - 127 + 15
+  const e = ((x >>> 23) & 0xff) - 127 + 15
   const m = x & 0x7fffff
-  if (e <= 0) return sign | (e < -10 ? 0 : ((m | 0x800000) >> (1 - e + 13)))
+  if (e <= 0) return sign | (e < -10 ? 0 : (m | 0x800000) >> (1 - e + 13))
   if (e >= 31) return sign | 0x7c00
   return sign | (e << 10) | (m >> 13)
 }
@@ -105,12 +224,32 @@ export function parseWorking(buf: ArrayBuffer): Working {
   return { width, height, raw, half }
 }
 
+/** A smaller copy (nearest sample), for the looks gallery's thumbnails. */
+export function shrinkWorking(w: Working, edge: number): Working {
+  const k = Math.max(1, Math.max(w.width, w.height) / edge)
+  const width = Math.max(1, Math.round(w.width / k)), height = Math.max(1, Math.round(w.height / k))
+  const half = new Uint16Array(width * height * 3)
+  for (let y = 0; y < height; y++) {
+    const sy = Math.min(w.height - 1, Math.floor((y + 0.5) * k))
+    for (let x = 0; x < width; x++) {
+      const sx = Math.min(w.width - 1, Math.floor((x + 0.5) * k)), si = (sy * w.width + sx) * 3, di = (y * width + x) * 3
+      half[di] = w.half[si]
+      half[di + 1] = w.half[si + 1]
+      half[di + 2] = w.half[si + 2]
+    }
+  }
+  return { width, height, raw: w.raw, half }
+}
+
+interface Target { tex: WebGLTexture; fb: WebGLFramebuffer; w: number; h: number }
+
 export class GradeGL {
   private gl: WebGL2RenderingContext
-  private prog: WebGLProgram
+  private progs: Record<'grade' | 'blur' | 'copy' | 'final', WebGLProgram>
+  private u = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>()
   private img: WebGLTexture
   private tone: WebGLTexture
-  private u: Record<string, WebGLUniformLocation | null> = {}
+  private targets: Record<'d' | 'bsTmp' | 'bs' | 'q' | 'blTmp' | 'bl', Target> | null = null
   private size = { w: 0, h: 0 }
 
   constructor(readonly canvas: HTMLCanvasElement) {
@@ -124,24 +263,54 @@ export class GradeGL {
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) ?? 'shader error')
       return s
     }
-    const p = gl.createProgram()!
-    gl.attachShader(p, sh(gl.VERTEX_SHADER, VERT))
-    gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FRAG))
-    gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link error')
-    this.prog = p
-    gl.useProgram(p)
-    for (const n of ['uImg', 'uTone', 'uGains', 'uBands', 'uBandCount', 'uVib', 'uSat', 'uWheels', 'uBal']) this.u[n] = gl.getUniformLocation(p, n)
+    const prog = (vert: string, frag: string): WebGLProgram => {
+      const p = gl.createProgram()!
+      gl.attachShader(p, sh(gl.VERTEX_SHADER, vert))
+      gl.attachShader(p, sh(gl.FRAGMENT_SHADER, frag))
+      gl.bindAttribLocation(p, 0, 'aPos')
+      gl.linkProgram(p)
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) ?? 'link error')
+      return p
+    }
+    this.progs = { grade: prog(VERT_FLIP, FRAG_GRADE), blur: prog(VERT, FRAG_BLUR), copy: prog(VERT, FRAG_COPY), final: prog(VERT, FRAG_FINAL) }
     const vb = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, vb)
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
-    const loc = gl.getAttribLocation(p, 'aPos')
-    gl.enableVertexAttribArray(loc)
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
+    gl.enableVertexAttribArray(0)
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0)
     this.img = gl.createTexture()!
     this.tone = gl.createTexture()!
-    gl.uniform1i(this.u.uImg, 0)
-    gl.uniform1i(this.u.uTone, 1)
+  }
+
+  private loc(p: WebGLProgram, name: string): WebGLUniformLocation | null {
+    let m = this.u.get(p)
+    if (!m) this.u.set(p, (m = new Map()))
+    if (!m.has(name)) m.set(name, this.gl.getUniformLocation(p, name))
+    return m.get(name)!
+  }
+
+  private target(w: number, h: number): Target {
+    const gl = this.gl
+    const tex = gl.createTexture()!
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    const fb = gl.createFramebuffer()!
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+    return { tex, fb, w, h }
+  }
+
+  private freeTargets(): void {
+    if (!this.targets) return
+    for (const t of Object.values(this.targets)) {
+      this.gl.deleteTexture(t.tex)
+      this.gl.deleteFramebuffer(t.fb)
+    }
+    this.targets = null
   }
 
   setImage(w: Working): void {
@@ -149,40 +318,101 @@ export class GradeGL {
     this.size = { w: w.width, h: w.height }
     this.canvas.width = w.width
     this.canvas.height = w.height
-    gl.viewport(0, 0, w.width, w.height)
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.img)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, w.width, w.height, 0, gl.RGB, gl.HALF_FLOAT, w.half)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    this.freeTargets()
+    const qw = Math.max(1, Math.round(w.width / 4)), qh = Math.max(1, Math.round(w.height / 4))
+    this.targets = {
+      d: this.target(w.width, w.height),
+      bsTmp: this.target(w.width, w.height),
+      bs: this.target(w.width, w.height),
+      q: this.target(qw, qh),
+      blTmp: this.target(qw, qh),
+      bl: this.target(qw, qh)
+    }
+  }
+
+  private pass(prog: WebGLProgram, to: Target | null, inputs: WebGLTexture[], names: string[]): void {
+    const gl = this.gl
+    gl.useProgram(prog)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to ? to.fb : null)
+    gl.viewport(0, 0, to ? to.w : this.size.w, to ? to.h : this.size.h)
+    inputs.forEach((t, i) => {
+      gl.activeTexture(gl.TEXTURE0 + i)
+      gl.bindTexture(gl.TEXTURE_2D, t)
+      gl.uniform1i(this.loc(prog, names[i]), i)
+    })
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+  }
+
+  private blur(src: Target, tmp: Target, out: Target, sigma: number): void {
+    const gl = this.gl, p = this.progs.blur
+    gl.useProgram(p)
+    gl.uniform1f(this.loc(p, 'uSigma'), Math.min(5.3, Math.max(0.5, sigma)))
+    gl.uniform2f(this.loc(p, 'uStep'), 1 / src.w, 0)
+    this.pass(p, tmp, [src.tex], ['uSrc'])
+    gl.uniform2f(this.loc(p, 'uStep'), 0, 1 / tmp.h)
+    this.pass(p, out, [tmp.tex], ['uSrc'])
+  }
+
+  private shared(prog: WebGLProgram, p: Prepared): void {
+    const gl = this.gl
+    gl.uniform2f(this.loc(prog, 'uSize'), this.size.w, this.size.h)
+    gl.uniform4fv(this.loc(prog, 'uLocals'), p.locals)
+    gl.uniform1i(this.loc(prog, 'uLocalCount'), p.localCount)
   }
 
   draw(p: Prepared): void {
-    if (!this.size.w) return
-    const gl = this.gl
-    gl.useProgram(this.prog)
+    if (!this.size.w || !this.targets) return
+    const gl = this.gl, t = this.targets, long = Math.max(this.size.w, this.size.h)
+    // 1. grade
+    const g = this.progs.grade
+    gl.useProgram(g)
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, this.tone)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, TONE_LUT_SIZE, 1, 0, gl.RED, gl.FLOAT, p.toneLut)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
-    gl.uniform3f(this.u.uGains, p.gains[0], p.gains[1], p.gains[2])
-    gl.uniform4fv(this.u.uBands, p.bands)
-    gl.uniform1i(this.u.uBandCount, p.bandCount)
-    gl.uniform1f(this.u.uVib, p.vib)
-    gl.uniform1f(this.u.uSat, p.sat)
-    gl.uniform3fv(this.u.uWheels, p.wheels)
-    gl.uniform1f(this.u.uBal, p.balance)
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    gl.uniform1i(this.loc(g, 'uTone'), 1)
+    gl.uniform3f(this.loc(g, 'uGains'), p.gains[0], p.gains[1], p.gains[2])
+    gl.uniform4fv(this.loc(g, 'uBands'), p.bands)
+    gl.uniform1i(this.loc(g, 'uBandCount'), p.bandCount)
+    gl.uniform1f(this.loc(g, 'uVib'), p.vib)
+    gl.uniform1f(this.loc(g, 'uSat'), p.sat)
+    gl.uniform3fv(this.loc(g, 'uWheels'), p.wheels)
+    gl.uniform1f(this.loc(g, 'uBal'), p.balance)
+    gl.uniform4fv(this.loc(g, 'uSpots'), p.spots)
+    gl.uniform1i(this.loc(g, 'uSpotCount'), p.spotCount)
+    this.shared(g, p)
+    this.pass(g, t.d, [this.img], ['uImg'])
+    // 2. blurred copies for detail
+    if (p.detail) {
+      this.blur(t.d, t.bsTmp, t.bs, Math.max(0.8, SIGMA_SMALL * long))
+      this.pass(this.progs.copy, t.q, [t.d.tex], ['uSrc'])
+      this.blur(t.q, t.blTmp, t.bl, (SIGMA_LARGE * long) / 4)
+    }
+    // 3. final
+    const f = this.progs.final
+    gl.useProgram(f)
+    gl.uniform1i(this.loc(f, 'uDetail'), p.detail ? 1 : 0)
+    gl.uniform1f(this.loc(f, 'uSharpen'), p.sharpen)
+    gl.uniform1f(this.loc(f, 'uClarity'), p.clarity)
+    gl.uniform3f(this.loc(f, 'uVig'), p.vignette[0], p.vignette[1], p.vignette[2])
+    this.shared(f, p)
+    this.pass(f, null, [t.d.tex, t.bs.tex, t.bl.tex], ['uD', 'uBs', 'uBl'])
   }
 
   /** Display-space luminance histogram of what's on screen (64 bins, 0-100 like Shot.histogram) + % clipped. */
   histogram(): { bins: number[]; clipped: number } {
     const gl = this.gl, { w, h } = this.size
     if (!w) return { bins: [], clipped: 0 }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     const px = new Uint8Array(w * h * 4)
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px)
     const bins = new Array(64).fill(0)
@@ -197,11 +427,12 @@ export class GradeGL {
     return { bins: bins.map((v) => Math.min(100, (v / mx) * 100)), clipped: (clip / n) * 100 }
   }
 
-  /** Frees the textures. The context itself is left alone: a canvas hands back the same context on the next
+  /** Frees GPU resources. The context itself is left alone: a canvas hands back the same context on the next
    *  getContext() call, so losing it here would break a remount (React StrictMode mounts effects twice in dev). */
   dispose(): void {
+    this.freeTargets()
     this.gl.deleteTexture(this.img)
     this.gl.deleteTexture(this.tone)
-    this.gl.deleteProgram(this.prog)
+    for (const p of Object.values(this.progs)) this.gl.deleteProgram(p)
   }
 }

@@ -29,8 +29,42 @@ export interface Recipe {
   hsl?: Partial<Record<HslBand, { h?: number; s?: number; l?: number }>>
   grade?: { shadows?: Wheel; midtones?: Wheel; highlights?: Wheel; balance?: number }
   curve?: [number, number][] // 0..1 points in display space, applied after the sliders
+  // Detail and effects (need neighbouring pixels: blur passes on the GPU, sharp's blur on export).
+  sharpen?: number // 0..100, fine detail
+  clarity?: number // -100..100, local (midtone) contrast; negative softens
+  vignette?: Vignette
+  // Local tools, positions normalised to the photo as shown (x 0 left .. 1 right, y 0 top .. 1 bottom).
+  local?: Radial[]
+  spots?: Spot[]
   reason?: string
 }
+
+/** Darkens (negative) or lightens (positive) the edges. midpoint/feather 0..100. */
+export interface Vignette { amount: number; midpoint?: number; feather?: number }
+
+/** A radial (elliptical by the frame's aspect: a circle in pixels) local adjustment. */
+export interface Radial {
+  x: number
+  y: number
+  /** Radius as a fraction of the photo's long edge, 0.01..1. */
+  r: number
+  /** Soft edge, 0 (hard) .. 100 (the whole radius fades). */
+  feather?: number
+  /** Adjust outside the circle instead (e.g. darken or blur the background around a subject). */
+  invert?: boolean
+  exposure?: number // EV, -3..3
+  temp?: number // -100..100
+  saturation?: number // -100..100
+  clarity?: number // -100..100
+  blur?: number // 0..100
+  label?: string
+}
+
+/** Spot heal: replaces a small round area with a patch from a nearby source spot. */
+export interface Spot { x: number; y: number; r: number; sx: number; sy: number }
+
+export const MAX_LOCAL = 12
+export const MAX_SPOTS = 24
 
 /** Where a recipe came from, for the UI ("AI · claude-haiku-5-5"). */
 export interface RecipeMeta { by: 'user' | 'auto' | 'ai' | 'match'; model?: string; at: number }
@@ -78,8 +112,64 @@ export function sanitize(r: unknown): Recipe {
       .slice(0, 16)
     if (pts.length >= 2 && !pts.every(([a, b]) => Math.abs(a - b) < 1e-4)) out.curve = pts
   }
+  set('sharpen', num(x.sharpen, 0, 100))
+  set('clarity', num(x.clarity, -100, 100))
+  if (x.vignette && typeof x.vignette === 'object') {
+    const amount = num(x.vignette.amount, -100, 100)
+    if (amount) out.vignette = { amount, midpoint: num(x.vignette.midpoint, 0, 100) ?? 50, feather: num(x.vignette.feather, 0, 100) ?? 50 }
+  }
+  if (Array.isArray(x.local)) {
+    const local = (x.local as any[])
+      .filter((l) => l && typeof l === 'object')
+      .map((l): Radial => {
+        const o: Radial = { x: num(l.x, 0, 1) ?? 0.5, y: num(l.y, 0, 1) ?? 0.5, r: num(l.r, 0.01, 1) ?? 0.2, feather: num(l.feather, 0, 100) ?? 50 }
+        if (l.invert === true) o.invert = true
+        const k = (key: 'exposure' | 'temp' | 'saturation' | 'clarity' | 'blur', lo: number, hi: number): void => {
+          const v = num(l[key], lo, hi)
+          if (v) o[key] = v
+        }
+        k('exposure', -3, 3)
+        k('temp', -100, 100)
+        k('saturation', -100, 100)
+        k('clarity', -100, 100)
+        k('blur', 0, 100)
+        if (typeof l.label === 'string' && l.label.trim()) o.label = l.label.trim().slice(0, 60)
+        return o
+      })
+      .slice(0, MAX_LOCAL)
+    if (local.length) out.local = local
+  }
+  if (Array.isArray(x.spots)) {
+    const spots = (x.spots as any[])
+      .filter((p) => p && typeof p === 'object')
+      .map((p): Spot => {
+        const sp = { x: num(p.x, 0, 1) ?? 0.5, y: num(p.y, 0, 1) ?? 0.5, r: num(p.r, 0.003, 0.08) ?? 0.015 }
+        const src = autoSource(sp)
+        return { ...sp, sx: num(p.sx, 0, 1) ?? src.sx, sy: num(p.sy, 0, 1) ?? src.sy }
+      })
+      .slice(0, MAX_SPOTS)
+    if (spots.length) out.spots = spots
+  }
   if (typeof x.reason === 'string' && x.reason.trim()) out.reason = x.reason.trim().slice(0, 400)
   return out
+}
+
+/** A heal source next to the spot (about two radii away, toward the frame's centre so it stays inside the photo). */
+export function autoSource(sp: { x: number; y: number; r: number }): { sx: number; sy: number } {
+  const dx = sp.x < 0.5 ? 1 : -1
+  return { sx: Math.min(1, Math.max(0, sp.x + dx * sp.r * 2.4)), sy: sp.y }
+}
+
+/** The look of a recipe without the per-photo corrections (exposure, white balance) or retouching. Presets store this. */
+export function lookOf(r: Recipe): Recipe {
+  const { exposure: _e, temp: _t, tint: _n, local: _l, spots: _s, reason: _r, ...look } = r
+  return look
+}
+
+/** Apply a look on top of a photo's own corrections and retouching. */
+export function withLook(current: Recipe, look: Recipe): Recipe {
+  const keep: Recipe = { exposure: current.exposure, temp: current.temp, tint: current.tint, local: current.local, spots: current.spots }
+  return sanitize({ ...lookOf(look), ...keep })
 }
 
 // ---------------------------------------------------------------- colour helpers
@@ -208,9 +298,22 @@ export interface Prepared {
   sat: number
   wheels: Float32Array // 3 x rgb: shadows, midtones, highlights
   balance: number
+  /** Radials, LOCAL_STRIDE floats each: x, y, r, feather(0..1), invert(0/1), exposure(EV), temp, saturation, clarity, blur, 0, 0. */
+  locals: Float32Array
+  localCount: number
+  /** Spots, 4 floats each: x, y, r, 0 and then sx, sy, 0, 0 (two vec4s per spot for the shader). */
+  spots: Float32Array
+  spotCount: number
+  sharpen: number // 0..1
+  clarity: number // -1..1
+  vignette: [number, number, number] // amount -1..1, midpoint 0..1, feather 0..1
+  /** Any blur-based step (sharpen, clarity, local clarity or blur): needs the detail passes. */
+  detail: boolean
   /** CPU-only cache, filled on first applyPixel. */
   linLut?: Float32Array
 }
+
+export const LOCAL_STRIDE = 12
 
 export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
   const [gr, gg, gb] = wbGains(rc.temp, rc.tint)
@@ -229,7 +332,125 @@ export function prepare(rc: Recipe, base: Base = BASE_JPEG): Prepared {
     bandCount++
   }
   const wheels = new Float32Array([...wheelRgb(rc.grade?.shadows), ...wheelRgb(rc.grade?.midtones), ...wheelRgb(rc.grade?.highlights)])
-  return { gains: [gr * ev, gg * ev, gb * ev], toneLut, bands, bandCount, vib: (rc.vibrance ?? 0) / 100, sat: 1 + (rc.saturation ?? 0) / 100, wheels, balance: ((rc.grade?.balance ?? 0) / 100) * 0.25 }
+  const locals = new Float32Array(MAX_LOCAL * LOCAL_STRIDE)
+  const ls = rc.local ?? []
+  ls.forEach((l, i) =>
+    locals.set([l.x, l.y, l.r, (l.feather ?? 50) / 100, l.invert ? 1 : 0, l.exposure ?? 0, l.temp ?? 0, l.saturation ?? 0, l.clarity ?? 0, l.blur ?? 0, 0, 0], i * LOCAL_STRIDE)
+  )
+  const spots = new Float32Array(MAX_SPOTS * 8)
+  const sp = rc.spots ?? []
+  sp.forEach((p, i) => spots.set([p.x, p.y, p.r, 0, p.sx, p.sy, 0, 0], i * 8))
+  const v = rc.vignette
+  const detail = !!rc.sharpen || !!rc.clarity || ls.some((l) => l.clarity || l.blur)
+  return {
+    gains: [gr * ev, gg * ev, gb * ev],
+    toneLut,
+    bands,
+    bandCount,
+    vib: (rc.vibrance ?? 0) / 100,
+    sat: 1 + (rc.saturation ?? 0) / 100,
+    wheels,
+    balance: ((rc.grade?.balance ?? 0) / 100) * 0.25,
+    locals,
+    localCount: ls.length,
+    spots,
+    spotCount: sp.length,
+    sharpen: (rc.sharpen ?? 0) / 100,
+    clarity: (rc.clarity ?? 0) / 100,
+    vignette: v ? [v.amount / 100, (v.midpoint ?? 50) / 100, (v.feather ?? 50) / 100] : [0, 0.5, 0.5],
+    detail
+  }
+}
+
+// ---------------------------------------------------------------- local tools (CPU; the shader mirrors these)
+
+/** Blur radii as fractions of the long edge, so preview (2048px) and export (full size) look alike. */
+export const SIGMA_SMALL = 0.0004 // sharpen: ~0.8px at 2048, ~2.2px at 5600
+export const SIGMA_LARGE = 0.008 // clarity and local blur: ~16px at 2048
+
+/** 0..1 weight of radial `i` at pixel (px, py) of a w x h image. */
+export function radialMask(p: Prepared, i: number, px: number, py: number, w: number, h: number): number {
+  const L = p.locals, o = i * LOCAL_STRIDE
+  const long = Math.max(w, h)
+  const d = Math.hypot(px - L[o] * w, py - L[o + 1] * h) / (L[o + 2] * long)
+  const f = L[o + 3]
+  const m = f > 0 ? 1 - smooth(1 - f, 1, d) : d <= 1 ? 1 : 0
+  return L[o + 4] ? 1 - m : m
+}
+
+/** Per-pixel modifiers from the radials: linear gain multipliers, a saturation factor, extra clarity, blur mix. */
+export interface Mods { gain: [number, number, number]; sat: number; clarity: number; blur: number }
+export function localMods(p: Prepared, px: number, py: number, w: number, h: number, m: Mods): Mods {
+  m.gain[0] = m.gain[1] = m.gain[2] = 1
+  m.sat = 1
+  m.clarity = 0
+  m.blur = 0
+  const L = p.locals
+  for (let i = 0; i < p.localCount; i++) {
+    const k = radialMask(p, i, px, py, w, h)
+    if (k <= 0) continue
+    const o = i * LOCAL_STRIDE
+    const e = Math.pow(2, L[o + 5] * k)
+    const t = (L[o + 6] / 100) * k
+    const wr = Math.pow(2, 0.9 * t), wb = Math.pow(2, -0.9 * t), n = 1 / lum(wr, 1, wb)
+    m.gain[0] *= e * wr * n
+    m.gain[1] *= e * n
+    m.gain[2] *= e * wb * n
+    m.sat *= 1 + (L[o + 7] / 100) * k
+    m.clarity += (L[o + 8] / 100) * k
+    m.blur += (L[o + 9] / 100) * k
+  }
+  m.blur = Math.min(1, m.blur)
+  return m
+}
+
+/** Spot heal: where pixel (px, py) is inside a spot, the source pixel to read instead and how much (feathered edge). */
+export function healSource(p: Prepared, px: number, py: number, w: number, h: number): { x: number; y: number; k: number } | null {
+  const long = Math.max(w, h), S = p.spots
+  for (let i = 0; i < p.spotCount; i++) {
+    const o = i * 8, rr = S[o + 2] * long
+    const d = Math.hypot(px - S[o] * w, py - S[o + 1] * h) / rr
+    if (d >= 1) continue
+    return { x: px + (S[o + 4] - S[o]) * w, y: py + (S[o + 5] - S[o + 1]) * h, k: 1 - smooth(0.6, 1, d) }
+  }
+  return null
+}
+
+/** Detail (sharpen, clarity, local blur) from the blurred copies, then the vignette. `bs`/`bl` may be null without detail. */
+export function finishPixel(p: Prepared, nx: number, ny: number, d: Float32Array, bs: Float32Array | null, bl: Float32Array | null, m: Mods): void {
+  let r = d[0], g = d[1], b = d[2]
+  if (bs && bl) {
+    const y = lum(r, g, b), mid = 1 - (2 * y - 1) * (2 * y - 1)
+    const sa = p.sharpen * 1.5, cl = (p.clarity + m.clarity) * 0.8 * mid
+    r += sa * (r - bs[0]) + cl * (r - bl[0])
+    g += sa * (g - bs[1]) + cl * (g - bl[1])
+    b += sa * (b - bs[2]) + cl * (b - bl[2])
+    if (m.blur > 0) {
+      r += (bl[0] - r) * m.blur
+      g += (bl[1] - g) * m.blur
+      b += (bl[2] - b) * m.blur
+    }
+  }
+  const va = p.vignette[0]
+  if (va) {
+    // Elliptical with the frame, like Lightroom's: 0 at the centre, 1 at the corners' circle.
+    const dx = (nx - 0.5) * 2, dy = (ny - 0.5) * 2
+    const rr = Math.sqrt((dx * dx + dy * dy) / 2)
+    const e = smooth(p.vignette[1], Math.min(1.4, p.vignette[1] + Math.max(0.05, p.vignette[2])), rr)
+    if (va < 0) {
+      const f = 1 + va * e
+      r *= f
+      g *= f
+      b *= f
+    } else {
+      r += (1 - r) * va * e
+      g += (1 - g) * va * e
+      b += (1 - b) * va * e
+    }
+  }
+  d[0] = clamp01(r)
+  d[1] = clamp01(g)
+  d[2] = clamp01(b)
 }
 
 /** Linear (after the shoulder, 0..1) -> toned display value, at 16-bit steps: linearToSrgb + the tone LUT in one lookup.
@@ -247,12 +468,13 @@ const hsl = new Float64Array(3)
 const rgb = new Float64Array(3)
 
 /** One pixel, linear in, display-space out (0..1). Mirrored step for step by the fragment shader (renderer/src/grade/gl.ts). */
-export function applyPixel(p: Prepared, r: number, g: number, b: number, out: Float32Array, o: number): void {
+export function applyPixel(p: Prepared, r: number, g: number, b: number, out: Float32Array, o: number, m?: Mods): void {
   const L = linToTone(p)
-  r = L[Math.round(shoulder(r * p.gains[0]) * LIN_STEPS)]
-  g = L[Math.round(shoulder(g * p.gains[1]) * LIN_STEPS)]
-  b = L[Math.round(shoulder(b * p.gains[2]) * LIN_STEPS)]
-  if (p.bandCount || p.vib || p.sat !== 1) {
+  const gm = m?.gain, satMul = m?.sat ?? 1
+  r = L[Math.round(shoulder(r * p.gains[0] * (gm ? gm[0] : 1)) * LIN_STEPS)]
+  g = L[Math.round(shoulder(g * p.gains[1] * (gm ? gm[1] : 1)) * LIN_STEPS)]
+  b = L[Math.round(shoulder(b * p.gains[2] * (gm ? gm[2] : 1)) * LIN_STEPS)]
+  if (p.bandCount || p.vib || p.sat !== 1 || satMul !== 1) {
     rgbToHslInto(r, g, b, hsl)
     let h = hsl[0], s = hsl[1], l = hsl[2]
     let dh = 0, ds = 0, dl = 0
@@ -268,7 +490,7 @@ export function applyPixel(p: Prepared, r: number, g: number, b: number, out: Fl
     l = clamp01(l + (dl / 100) * 0.25 * Math.min(1, s * 2) * (1 - Math.abs(2 * l - 1)))
     const skin = Math.max(0, 1 - hueDist(h, 25) / 35)
     s *= 1 + p.vib * (1 - clamp01(s)) * (1 - 0.6 * skin)
-    s = clamp01(s * p.sat)
+    s = clamp01(s * p.sat * satMul)
     hslToRgbInto(h, s, l, rgb)
     r = rgb[0]
     g = rgb[1]

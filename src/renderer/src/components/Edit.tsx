@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Shot } from '@shared/types'
-import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, prepare, sanitize, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
-import { api, desktop, isRemote, type AiState } from '../api'
+import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, prepare, sanitize, withLook, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
+import { api, desktop, isRemote, type AiState, type Preset } from '../api'
 import { GradeGL, parseWorking, type Working } from '../grade/gl'
 import { Icon } from './Icon'
+import { Slider } from './edit/Slider'
+import { LooksPanel, type AiLook } from './edit/LooksPanel'
+import { RetouchOverlay, RetouchPanel, type Adding, type Sel } from './edit/Retouch'
 import './Edit.css'
 
 interface Props {
@@ -40,7 +43,9 @@ const store = {
   }
 }
 
-type Section = 'light' | 'colour' | 'mixer' | 'grade'
+type Section = 'light' | 'colour' | 'detail' | 'effects' | 'mixer' | 'grade'
+type Tab = 'looks' | 'adjust' | 'retouch'
+const TAB_KEY = 'shotdrop.edit.tab'
 
 /** Edit mode: live GPU grade of a linear working image, with auto / AI grades and full-size export. */
 export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) {
@@ -52,7 +57,18 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
   const [recipe, setRecipe] = useState<Recipe>({})
   const [meta, setMeta] = useState<RecipeMeta | null>(null)
   const [before, setBefore] = useState(false)
-  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | null>(null)
+  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | 'looks' | 'retouch' | null>(null)
+  const [tab, setTabState] = useState<Tab>(() => (['looks', 'adjust', 'retouch'].includes(store.get(TAB_KEY, '')) ? (store.get(TAB_KEY, 'adjust') as Tab) : 'adjust'))
+  const [applied, setApplied] = useState<string | null>(null)
+  const [presets, setPresets] = useState<Preset[]>([])
+  const [aiLooks, setAiLooks] = useState<AiLook[]>([])
+  const [sel, setSel] = useState<Sel>(null)
+  const [adding, setAdding] = useState<Adding>(null)
+  const setTab = (t: Tab): void => {
+    setTabState(t)
+    store.set(TAB_KEY, t)
+    setAdding(null)
+  }
   const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
   const [ai, setAi] = useState<AiState | null>(null)
   const [model, setModel] = useState(() => store.get(MODEL_KEY, ''))
@@ -61,9 +77,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
   const [format, setFormat] = useState<'jpeg' | 'tiff'>('jpeg')
   const [open, setOpen] = useState<Record<Section, boolean>>(() => {
     try {
-      return { light: true, colour: true, mixer: false, grade: false, ...JSON.parse(store.get(OPEN_KEY, '{}')) }
+      return { light: true, colour: true, detail: false, effects: false, mixer: false, grade: false, ...JSON.parse(store.get(OPEN_KEY, '{}')) }
     } catch {
-      return { light: true, colour: true, mixer: false, grade: false }
+      return { light: true, colour: true, detail: false, effects: false, mixer: false, grade: false }
     }
   })
   const shotId = shot?.id ?? null
@@ -87,6 +103,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
 
   useEffect(() => {
     api.aiState().then(setAi).catch(() => undefined)
+    api.presets().then(setPresets).catch(() => undefined)
   }, [])
 
   // Load the working image and the saved recipe for each shot.
@@ -97,6 +114,10 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
     setHist(null)
     setRecipe({})
     setMeta(null)
+    setApplied(null)
+    setAiLooks([])
+    setSel(null)
+    setAdding(null)
     if (shotId === null) return
     const ctl = new AbortController()
     const raw = !!shot?.files.some((f) => f.kind === 'raw')
@@ -182,6 +203,40 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
     return new Promise((resolve) => setConsent({ provider, resolve }))
   }
 
+  /** Runs an AI request after the provider consent check; `apply` takes the result if still on the same shot. */
+  const withAi = async <T,>(kind: 'ai' | 'looks' | 'retouch', call: (model: string) => Promise<T>, apply: (r: T) => void): Promise<void> => {
+    if (shotId === null || !ai) return
+    const m = ai.models.find((x) => x.id === model) ?? ai.models[0]
+    if (!m) return
+    if (!(await askConsent(m.provider))) return
+    const id = shotId
+    setBusy(kind)
+    try {
+      const r = await call(m.id)
+      if (idRef.current === id) apply(r)
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const runLooks = (): Promise<void> => withAi('looks', (m) => api.aiLooks(shotId!, { model: m }), (r) => setAiLooks(r.looks))
+
+  const runRetouch = (note: string): Promise<void> =>
+    withAi('retouch', (m) => api.aiRetouch(shotId!, { model: m, note }), (g) => {
+      clearTimeout(saveTimer.current)
+      setRecipe(g.recipe)
+      setMeta(g.meta)
+      setSel(null)
+      onEdited(shotId!, true)
+    })
+
+  const applyLook = (id: string, look: Recipe): void => {
+    setApplied(id)
+    update((r) => withLook(r, look))
+  }
+
   const runAi = async (): Promise<void> => {
     if (shotId === null || !ai) return
     const m = ai.models.find((x) => x.id === model) ?? ai.models[0]
@@ -224,6 +279,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
   const reset = (): void => {
     setRecipe({})
     persist({})
+    setApplied(null)
+    setSel(null)
   }
 
   /** Export: full size into <session>/Edited, tracked with the shot and synced to its destinations. */
@@ -303,7 +360,12 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
   return (
     <div className={`edit-row ${mobile ? 'mobile' : ''}`}>
       <div className="edit-stage">
-        <div className={`edit-canvas ${work ? 'ready' : ''}`} onPointerDown={() => setBefore(true)} onPointerUp={() => setBefore(false)} onPointerLeave={() => setBefore(false)}>
+        <div
+          className={`edit-canvas ${work ? 'ready' : ''}`}
+          onPointerDown={tab === 'retouch' ? undefined : () => setBefore(true)}
+          onPointerUp={() => setBefore(false)}
+          onPointerLeave={() => setBefore(false)}
+        >
           <img className="edit-thumb" src={api.thumbUrl(shot)} alt="" aria-hidden />
           <canvas ref={canvas} className="edit-gl" aria-label={`${shot.name}, edited preview`} />
           <AnimatePresence>
@@ -315,7 +377,10 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
           </AnimatePresence>
           {before && work && <span className="badge chipx edit-before">Before</span>}
           {hist && !before && <EditHistogram {...hist} />}
-          <div className="edit-hint">{mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}</div>
+          {tab === 'retouch' && work && !before && (
+            <RetouchOverlay w={work.width} h={work.height} recipe={recipe} update={update} sel={sel} setSel={setSel} adding={adding} setAdding={setAdding} />
+          )}
+          <div className="edit-hint">{tab === 'retouch' ? <>Hold <span className="key">\</span> to compare</> : mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}</div>
         </div>
       </div>
 
@@ -337,7 +402,15 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
           </div>
         </header>
 
-        <AiCard
+        <div className="seg ep-tabs" role="tablist" aria-label="Edit tools">
+          {(['looks', 'adjust', 'retouch'] as const).map((t) => (
+            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
+              {t === 'looks' ? 'Looks' : t === 'adjust' ? 'Adjust' : 'Retouch'}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'adjust' && <AiCard
           ai={ai}
           model={model}
           onModel={(m) => {
@@ -356,9 +429,54 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
           onKeys={setAi}
           reason={recipe.reason && (meta?.by === 'ai' || meta?.by === 'auto') ? recipe.reason : null}
           toast={toast}
-        />
+        />}
 
-        <div className="ep-scroll">
+        {tab === 'looks' && (
+          <div className="ep-scroll">
+            <LooksPanel
+              work={work}
+              base={base}
+              recipe={recipe}
+              applied={applied}
+              presets={presets}
+              aiLooks={aiLooks}
+              aiBusy={busy === 'looks'}
+              aiReady={!!work && !!ai?.models.length}
+              onApply={applyLook}
+              onSuggest={() => void runLooks()}
+              onSave={(name) =>
+                void api
+                  .addPreset(name, recipe)
+                  .then((p) => {
+                    setPresets((l) => [...l, p])
+                    setApplied(`preset-${p.id}`)
+                    toast(`Saved "${p.name}"`)
+                  })
+                  .catch((e) => toast((e as Error).message, 'error'))
+              }
+              onDelete={(pid) => void api.deletePreset(pid).then(() => setPresets((l) => l.filter((x) => x.id !== pid)))}
+            />
+          </div>
+        )}
+
+        {tab === 'retouch' && (
+          <div className="ep-scroll">
+            <RetouchPanel
+              recipe={recipe}
+              update={update}
+              sel={sel}
+              setSel={setSel}
+              adding={adding}
+              setAdding={setAdding}
+              aiReady={!!work && !!ai?.models.length}
+              aiBusy={busy === 'retouch'}
+              reason={recipe.reason && meta?.by === 'ai' ? recipe.reason : null}
+              onAi={(note) => void runRetouch(note)}
+            />
+          </div>
+        )}
+
+        {tab === 'adjust' && <div className="ep-scroll">
           <Group title="Light" open={open.light} onToggle={() => toggle('light')}>
             <Slider label="Exposure" value={recipe.exposure ?? 0} min={-4} max={4} step={0.05} fmt={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)}`} onChange={(v) => setNum('exposure', v)} />
             <Slider label="Contrast" value={recipe.contrast ?? 0} onChange={(v) => setNum('contrast', v)} />
@@ -373,6 +491,15 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
             <Slider label="Vibrance" value={recipe.vibrance ?? 0} onChange={(v) => setNum('vibrance', v)} />
             <Slider label="Saturation" value={recipe.saturation ?? 0} onChange={(v) => setNum('saturation', v)} />
           </Group>
+          <Group title="Detail" open={open.detail} onToggle={() => toggle('detail')}>
+            <Slider label="Sharpen" value={recipe.sharpen ?? 0} min={0} max={100} onChange={(v) => setNum('sharpen', v)} />
+            <Slider label="Clarity" value={recipe.clarity ?? 0} onChange={(v) => setNum('clarity', v)} />
+          </Group>
+          <Group title="Effects" open={open.effects} onToggle={() => toggle('effects')}>
+            <Slider label="Vignette" value={recipe.vignette?.amount ?? 0} onChange={(v) => update((r) => ({ ...r, vignette: { midpoint: 50, feather: 50, ...r.vignette, amount: v } }))} />
+            <Slider label="Midpoint" value={recipe.vignette?.midpoint ?? 50} min={0} max={100} reset={50} onChange={(v) => update((r) => ({ ...r, vignette: { amount: r.vignette?.amount ?? 0, feather: r.vignette?.feather ?? 50, midpoint: v } }))} />
+            <Slider label="Feather" value={recipe.vignette?.feather ?? 50} min={0} max={100} reset={50} onChange={(v) => update((r) => ({ ...r, vignette: { amount: r.vignette?.amount ?? 0, midpoint: r.vignette?.midpoint ?? 50, feather: v } }))} />
+          </Group>
           <Group title="Colour mixer" open={open.mixer} onToggle={() => toggle('mixer')}>
             <Mixer recipe={recipe} onChange={setHsl} />
           </Group>
@@ -382,7 +509,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) 
             ))}
             <Slider label="Balance" value={recipe.grade?.balance ?? 0} onChange={(v) => update((r) => ({ ...r, grade: { ...r.grade, balance: v } }))} />
           </Group>
-        </div>
+        </div>}
 
         <footer className="ep-foot">
           <div className="seg" role="radiogroup" aria-label="Export format">
@@ -434,7 +561,7 @@ function AiCard(p: {
   onModel: (m: string) => void
   look: string
   onLook: (l: string) => void
-  busy: 'ai' | 'auto' | 'export' | 'saveas' | null
+  busy: 'ai' | 'auto' | 'export' | 'saveas' | 'looks' | 'retouch' | null
   ready: boolean
   onAi: () => void
   onAuto: () => void
@@ -534,22 +661,6 @@ function Group({ title, open, onToggle, children }: { title: string; open: boole
         )}
       </AnimatePresence>
     </section>
-  )
-}
-
-function Slider({ label, value, min = -100, max = 100, step = 1, fmt, track, onChange }: { label: string; value: number; min?: number; max?: number; step?: number; fmt?: (v: number) => string; track?: string; onChange: (v: number) => void }) {
-  const pct = ((value - min) / (max - min)) * 100
-  const zero = ((0 - min) / (max - min)) * 100
-  const fill = track ? undefined : `linear-gradient(90deg, transparent ${Math.min(pct, zero)}%, var(--accent) ${Math.min(pct, zero)}%, var(--accent) ${Math.max(pct, zero)}%, transparent ${Math.max(pct, zero)}%)`
-  return (
-    <label className={`ep-slider ${value !== 0 ? 'changed' : ''}`} onDoubleClick={() => onChange(0)} title="Double-click to reset">
-      <span className="ep-sl-label">{label}</span>
-      <span className="ep-sl-val">{fmt ? fmt(value) : value > 0 ? `+${Math.round(value)}` : Math.round(value)}</span>
-      <span className="ep-sl-track" style={{ background: track ?? 'var(--panel-3)' }}>
-        {fill && <span className="ep-sl-fill" style={{ background: fill }} />}
-        <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} aria-label={label} />
-      </span>
-    </label>
   )
 }
 

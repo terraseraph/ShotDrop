@@ -63,6 +63,37 @@ export function registerGrade(app: FastifyInstance, core: Core, local: { preHand
     }
   })
 
+  /** AI looks: a few named styles for this photo (not saved; the gallery shows them). */
+  app.post('/api/shots/:id/grade/ai-looks', { schema: { body: { type: 'object', properties: { model: { type: 'string' } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return await core.grade.aiLooks(id(req), (req.body ?? {}) as { model?: string })
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+
+  /** AI retouch: vignette, radial adjustments, spot heals placed by coordinates. */
+  app.post('/api/shots/:id/grade/ai-retouch', { schema: { body: { type: 'object', properties: { model: { type: 'string' }, note: { type: 'string', maxLength: 600 } } } } }, async (req, reply) => {
+    if (!exists(req, reply)) return reply
+    try {
+      return await core.grade.aiRetouch(id(req), (req.body ?? {}) as { model?: string; note?: string })
+    } catch (e) {
+      return fail(reply, e)
+    }
+  })
+
+  // ---- the user's own looks ----
+  app.get('/api/grade/presets', async () => core.grade.presets())
+  app.post('/api/grade/presets', { schema: { body: { type: 'object', required: ['name', 'recipe'], properties: { name: { type: 'string', maxLength: 60 }, recipe: { type: 'object' } } } } }, async (req) => {
+    const b = req.body as { name: string; recipe: unknown }
+    return core.grade.addPreset(b.name, b.recipe)
+  })
+  app.delete('/api/grade/presets/:pid', async (req) => {
+    core.grade.deletePreset(Number((req.params as { pid: string }).pid))
+    return { ok: true }
+  })
+
   const exportBody = {
     type: 'object',
     properties: { format: { enum: ['jpeg', 'tiff'] }, quality: { type: 'integer', minimum: 1, maximum: 100 } }
