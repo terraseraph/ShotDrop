@@ -250,3 +250,12 @@
 
 .ed.ed-none { display: grid; place-items: center; }
 .ed-none-t { color: var(--faint); font-size: 13px; }
+
+/* White balance picker */
+.wb-pick-row { padding: 0 14px 12px; }
+.wb-pick { width: 100%; justify-content: center; gap: 7px; height: 30px; background: var(--panel-2); font-size: 12px; }
+.wb-pick.on { background: var(--accent-dim); color: var(--accent); border-color: var(--accent-line); }
+.wb-pick .key { margin-left: 4px; }
+.edit-canvas.picking, .edit-canvas.picking * { cursor: crosshair !important; }
+.edit-canvas.picking .rt-overlay { pointer-events: none; }
+.edit-picking { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 4; white-space: nowrap; }

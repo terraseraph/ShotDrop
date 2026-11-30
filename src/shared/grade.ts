@@ -950,3 +950,16 @@ export function summarize(rc: Recipe): string[] {
   n(rc.strokes?.length ?? 0, 'dodge & burn stroke', 'dodge & burn strokes')
   return out
 }
+
+/**
+ * White balance picker: the Temp / Tint that make a patch of linear camera RGB neutral (what the photographer says is
+ * white or grey). Null when the patch can't be trusted: too dark to read, or a channel clipped (a blown white reads
+ * as neutral whatever the light was).
+ */
+export function neutralFrom(rgb: [number, number, number]): { temp: number; tint: number } | null {
+  const [r, g, b] = rgb
+  if (Math.max(r, g, b) >= 0.97) return null
+  if (lum(r, g, b) < 0.004 || Math.min(r, g, b) <= 0) return null
+  const t = gainsToTempTint(g / r, 1, g / b)
+  return { temp: Math.max(-100, Math.min(100, t.temp)), tint: Math.max(-100, Math.min(100, t.tint)) }
+}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Shot } from '@shared/types'
-import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, lookOf, prepare, sanitize, scaleLook, withLook, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
+import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, lookOf, neutralFrom, prepare, sanitize, scaleLook, withLook, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
 import { api, desktop, type AiState, type Preset } from '../api'
 import { GradeGL, parseWorking, strokeMask, workingSampler, type Working } from '../grade/gl'
 import { Icon } from './Icon'
@@ -117,6 +117,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   const [wb, setWb] = useState<WB>({ temp: 0, tint: 0 })
   const [lookShift, setLookShift] = useState<WB>({ temp: 0, tint: 0 })
   const [tone, setTone] = useState<Tone>(TONES[0])
+  /** White balance picker: the next click on the photo sets Temp / Tint so that spot is neutral. */
+  const [picking, setPicking] = useState(false)
   const [presets, setPresets] = useState<Preset[]>([])
   const [aiLooks, setAiLooks] = useState<AiLook[]>([])
   /** AI-suggested requests for this photo (chips in the AI bar). */
@@ -204,6 +206,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setAiLooks([])
     setAiChips([])
     setShow(null)
+    setPicking(false)
     setSel(null)
     setAdding(null)
     setBeforeUrl(null)
@@ -364,6 +367,41 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     if (k === 'temp') setWb((w) => ({ ...w, temp: v - lookShift.temp - tone.temp }))
     if (k === 'tint') setWb((w) => ({ ...w, tint: v - lookShift.tint - tone.tint }))
     update((r) => ({ ...r, [k]: v }))
+  }
+  /**
+   * White balance from a click: averages a small patch of the unedited working image there, finds the Temp / Tint that
+   * make it neutral, and keeps any look or colour shift on top (so a warm look stays warm; with none, the spot is grey).
+   */
+  const pickWhite = (e: React.PointerEvent): void => {
+    const c = canvas.current
+    if (!c || !work || !sampler) return
+    const box = c.getBoundingClientRect(), a = work.width / work.height
+    const dw = box.width / box.height > a ? box.height * a : box.width, dh = dw / a
+    const x = ((e.clientX - box.left - (box.width - dw) / 2) / dw) * work.width
+    const y = ((e.clientY - box.top - (box.height - dh) / 2) / dh) * work.height
+    if (x < 0 || y < 0 || x >= work.width || y >= work.height) return
+    // A 9x9 grid over about half a percent of the long edge: steadies sensor noise and fine texture.
+    const R = Math.max(2, Math.max(work.width, work.height) * 0.005), t = new Float32Array(3), acc: [number, number, number] = [0, 0, 0]
+    let n = 0, clipped = false
+    for (let j = -4; j <= 4; j++)
+      for (let i = -4; i <= 4; i++) {
+        sampler.sample(x + (i / 4) * R, y + (j / 4) * R, t)
+        if (Math.max(t[0], t[1], t[2]) >= 0.97) clipped = true
+        acc[0] += t[0]
+        acc[1] += t[1]
+        acc[2] += t[2]
+        n++
+      }
+    const wbn = clipped ? null : neutralFrom([acc[0] / n, acc[1] / n, acc[2] / n])
+    if (!wbn) {
+      toast(clipped ? 'That spot is blown out, so its colour can’t be read. Pick a white or grey with some detail.' : 'That spot is too dark to read. Pick a brighter white or grey.', 'error')
+      return
+    }
+    setPicking(false)
+    setWb(wbn)
+    const clampT = (v: number): number => Math.max(-100, Math.min(100, Math.round(v)))
+    update((r) => ({ ...r, temp: clampT(wbn.temp + lookShift.temp + tone.temp), tint: clampT(wbn.tint + lookShift.tint + tone.tint) }))
+    toast(`White balance set from that spot: Temp ${wbn.temp > 0 ? '+' : ''}${wbn.temp}, Tint ${wbn.tint > 0 ? '+' : ''}${wbn.tint}`)
   }
   const setHsl = (b: HslBand, ch: 'h' | 's' | 'l', v: number): void => update((r) => ({ ...r, hsl: { ...r.hsl, [b]: { ...r.hsl?.[b], [ch]: v } } }))
   const setWheel = (w: 'shadows' | 'midtones' | 'highlights', p: Partial<Wheel>): void =>
@@ -641,8 +679,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
   }
 
   // ---- keyboard: \ hold to compare, Y split, Alt+1..6 tools, Ctrl+Z / Ctrl+Shift+Z, Ctrl+Shift+C / V, A assistant, Esc
-  const keyRef = useRef({ undo, redo, copySettings, pasteSettings, setTool, tool })
-  keyRef.current = { undo, redo, copySettings, pasteSettings, setTool, tool }
+  const keyRef = useRef({ undo, redo, copySettings, pasteSettings, setTool, tool, picking })
+  keyRef.current = { undo, redo, copySettings, pasteSettings, setTool, tool, picking }
   useEffect(() => {
     const typing = (e: KeyboardEvent): boolean => !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select')
     const down = (e: KeyboardEvent): void => {
@@ -667,6 +705,8 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       if (e.key === 'y' || e.key === 'Y') return (setSplitOn((v) => !v), stop())
       if ((e.key === 'm' || e.key === 'M') && k.tool === 'local') return (setBrush((b) => ({ ...b, marks: b.marks === false })), stop())
       if (e.key === 'a' || e.key === 'A') return (aiBar.current?.focus(), stop())
+      if (e.key === 'Escape' && k.picking) return (setPicking(false), stop())
+      if (e.key === 'w' || e.key === 'W') return (setPicking((v) => !v), stop())
       if (e.key === 'Escape' && k.tool) return (k.setTool(null), stop())
     }
     const up = (e: KeyboardEvent): void => {
@@ -717,6 +757,17 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       const list = params[t]
       return (
         <>
+          {t === 'colour' && (
+            <div className="wb-pick-row">
+              <button className={`tb wb-pick ${picking ? 'on' : ''}`} disabled={!work} onClick={() => setPicking((v) => !v)} aria-pressed={picking} title="Click something on the photo that should be white or grey (W)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="m2 22 1-1h3l9-9M3 21v-3l9-9M14.5 5.5l4 4M17 3a2.1 2.1 0 0 1 3 3l-2 2-3-3 2-2Z" />
+                </svg>
+                {picking ? 'Click a white or grey spot…' : 'Pick white balance'}
+                <span className="key">W</span>
+              </button>
+            </div>
+          )}
           {view === 'dial' ? (
             <ChipDial params={list} sel={dialSel[t]} onSel={(k) => setDialSel((s) => ({ ...s, [t]: k }))} />
           ) : (
@@ -893,9 +944,13 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
         </div>
         <div
           ref={stage}
-          className={`edit-canvas ${work ? 'ready' : ''} ${splitOn ? 'split' : ''} ${dragging ? 'drag' : ''}`}
+          className={`edit-canvas ${work ? 'ready' : ''} ${splitOn ? 'split' : ''} ${dragging ? 'drag' : ''} ${picking ? 'picking' : ''}`}
           style={{ ['--p' as string]: `${split}%` }}
           onPointerDown={(e) => {
+            if (picking) {
+              if (e.button === 0) pickWhite(e)
+              return
+            }
             if (splitOn) {
               if (e.button !== 0) return
               e.currentTarget.setPointerCapture(e.pointerId)
@@ -931,6 +986,11 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
             )}
           </AnimatePresence>
           {before && work && <span className="badge chipx edit-before">Before</span>}
+          {picking && (
+            <span className="badge chipx lit edit-picking">
+              Click something that should be white or grey · <span className="key">Esc</span> to cancel
+            </span>
+          )}
           {show && !before && (
             <button className="badge chipx lit edit-showing" onPointerDown={(e) => e.stopPropagation()} onClick={() => setShow(null)} title="Stop showing">
               Showing what {show.label} affects <Icon name="close" size={10} />
