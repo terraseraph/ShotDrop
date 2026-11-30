@@ -110,3 +110,15 @@ the camera JPEG.
   (OpenRouter-compatible). Previews only leave the machine after the user confirms the provider.
 - Mixed lighting (magenta LED on skin vs. blue fill) is beyond a global grade. That's the case for the phase-4 subject
   mask (MediaPipe selfie/person segmenter) with a separate skin WB.
+
+## Where edits go (Edit mode)
+
+- **Export** renders full size and saves to `<session>/Edited/<name>_edit.jpg` (or `.tif`) inside the library. The file
+  is tracked as a file of its shot (kind `edit`, like an XMP sidecar), so it syncs to the same place on every
+  destination (`<dest>/<session>/Edited/…`). Only RAW-only destinations skip it. Ingest ignores `Edited` folders, so
+  an edit never becomes a new frame. Re-exporting replaces the file and re-sends it. Moving a shot to another session
+  takes its edit along. Edited shots get an "edited" badge in the grid and filmstrip.
+- **Save as…** writes one copy wherever you choose and isn't tracked or synced. In the desktop app it opens the
+  native Save dialog. In a browser it downloads the file; on a phone it opens the share sheet where supported.
+- **Phones**: Edit opens from the loupe's action bar. Editing, Auto, AI grade, Export and Save as all work from a
+  remote browser, under the same LAN/PIN rules as culling. Only saving AI keys stays on the ShotDrop computer.

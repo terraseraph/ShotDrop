@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { Shot } from '@shared/types'
 import { BASE_JPEG, BASE_RAW, HSL_BANDS, HSL_CENTERS, prepare, sanitize, type HslBand, type Recipe, type RecipeMeta, type Wheel } from '@shared/grade'
-import { api, desktop, type AiState } from '../api'
+import { api, desktop, isRemote, type AiState } from '../api'
 import { GradeGL, parseWorking, type Working } from '../grade/gl'
 import { Icon } from './Icon'
 import './Edit.css'
@@ -11,6 +11,9 @@ interface Props {
   shot: Shot | null
   toast: (text: string, tone?: 'error' | 'info') => void
   onEdited: (id: number, edited: boolean) => void
+  /** Phone layout: photo on top, controls below, a Done button back to the loupe. */
+  mobile?: boolean
+  onClose?: () => void
 }
 
 const LOOK_KEY = 'shotdrop.edit.look'
@@ -40,7 +43,7 @@ const store = {
 type Section = 'light' | 'colour' | 'mixer' | 'grade'
 
 /** Edit mode: live GPU grade of a linear working image, with auto / AI grades and full-size export. */
-export function Edit({ shot, toast, onEdited }: Props) {
+export function Edit({ shot, toast, onEdited, mobile = false, onClose }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const glRef = useRef<GradeGL | null>(null)
   const [work, setWork] = useState<Working | null>(null)
@@ -49,7 +52,7 @@ export function Edit({ shot, toast, onEdited }: Props) {
   const [recipe, setRecipe] = useState<Recipe>({})
   const [meta, setMeta] = useState<RecipeMeta | null>(null)
   const [before, setBefore] = useState(false)
-  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | null>(null)
+  const [busy, setBusy] = useState<'ai' | 'auto' | 'export' | 'saveas' | null>(null)
   const [hist, setHist] = useState<{ bins: number[]; clipped: number } | null>(null)
   const [ai, setAi] = useState<AiState | null>(null)
   const [model, setModel] = useState(() => store.get(MODEL_KEY, ''))
@@ -223,6 +226,7 @@ export function Edit({ shot, toast, onEdited }: Props) {
     persist({})
   }
 
+  /** Export: full size into <session>/Edited, tracked with the shot and synced to its destinations. */
   const runExport = async (): Promise<void> => {
     if (shotId === null) return
     setBusy('export')
@@ -230,10 +234,54 @@ export function Edit({ shot, toast, onEdited }: Props) {
     try {
       await api.saveGrade(shotId, recipe)
       const r = await api.exportGrade(shotId, { format, quality: 90 })
-      toast(`Exported ${r.path.split(/[\\/]/).pop()}`, 'info')
-      if (desktop) void desktop.reveal(r.path)
+      toast(`Saved ${r.path.split(/[\\/]/).pop()} to Edited${shot?.sync && Object.keys(shot.sync).length ? ' · syncing' : ''}`)
     } catch (e) {
       toast(`Export failed: ${(e as Error).message}`, 'error')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  /** Save as: pick where this one copy goes. Desktop app: native Save dialog. Browsers and phones: a download
+   *  (phones get the share sheet when they support sharing files, so it can go straight to Photos). */
+  const runSaveAs = async (): Promise<void> => {
+    if (shotId === null || !shot) return
+    const name = `${shot.name}_edit.${format === 'tiff' ? 'tif' : 'jpg'}`
+    clearTimeout(saveTimer.current)
+    try {
+      await api.saveGrade(shotId, recipe)
+      if (desktop?.saveAs) {
+        const file = await desktop.saveAs(name)
+        if (!file) return
+        setBusy('saveas')
+        const r = await api.saveGradeAs(shotId, { format, quality: 90, file })
+        toast(`Saved ${r.path.split(/[\\/]/).pop()}`)
+        void desktop.reveal(r.path)
+        return
+      }
+      setBusy('saveas')
+      const url = api.gradeDownloadUrl(shotId, format)
+      const nav = navigator as Navigator & { canShare?: (d: { files: File[] }) => boolean }
+      if (mobile && nav.canShare) {
+        const blob = await fetch(url).then((r) => {
+          if (!r.ok) throw new Error(r.statusText)
+          return r.blob()
+        })
+        const file = new File([blob], name, { type: blob.type })
+        if (nav.canShare({ files: [file] })) {
+          await navigator.share({ files: [file], title: name }).catch(() => undefined)
+          return
+        }
+        const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name })
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(a.href), 10_000)
+        return
+      }
+      // The server renders full size first, so the download starts after a few seconds.
+      Object.assign(document.createElement('a'), { href: url, download: name }).click()
+      toast(`Preparing ${name}…`)
+    } catch (e) {
+      toast(`Save as failed: ${(e as Error).message}`, 'error')
     } finally {
       setBusy(null)
     }
@@ -249,10 +297,11 @@ export function Edit({ shot, toast, onEdited }: Props) {
   const edited = Object.keys(recipe).some((k) => k !== 'reason')
   const by = meta?.by === 'ai' ? `AI · ${meta.model?.split('/').pop()}` : meta?.by === 'auto' ? 'Auto' : meta ? 'Edited' : null
 
-  if (!shot) return <div className="edit-row"><div className="edit-stage" /></div>
+  if (!shot) return <div className={`edit-row ${mobile ? 'mobile' : ''}`}><div className="edit-stage" /></div>
+  const savedEdit = shot.edits?.[0]
 
   return (
-    <div className="edit-row">
+    <div className={`edit-row ${mobile ? 'mobile' : ''}`}>
       <div className="edit-stage">
         <div className={`edit-canvas ${work ? 'ready' : ''}`} onPointerDown={() => setBefore(true)} onPointerUp={() => setBefore(false)} onPointerLeave={() => setBefore(false)}>
           <img className="edit-thumb" src={api.thumbUrl(shot)} alt="" aria-hidden />
@@ -266,7 +315,7 @@ export function Edit({ shot, toast, onEdited }: Props) {
           </AnimatePresence>
           {before && work && <span className="badge chipx edit-before">Before</span>}
           {hist && !before && <EditHistogram {...hist} />}
-          <div className="edit-hint">Hold <span className="key">\</span> or press the photo to compare</div>
+          <div className="edit-hint">{mobile ? 'Press and hold to compare' : <>Hold <span className="key">\</span> or press the photo to compare</>}</div>
         </div>
       </div>
 
@@ -277,11 +326,15 @@ export function Edit({ shot, toast, onEdited }: Props) {
             <div className="ep-sub">
               <span className="badge chipx">{work ? (work.raw ? 'RAW' : 'JPEG') : '…'}</span>
               {by && <span className={`ep-by ${meta?.by}`}>{by}</span>}
+              {savedEdit && <span className="ep-saved" title={`${savedEdit.name} is in this session's Edited folder`}><Icon name="check" size={12} /> Saved</span>}
             </div>
           </div>
-          <button className="tb" onClick={reset} disabled={!edited} title="Reset all sliders">
-            <Icon name="refresh" size={14} /> Reset
-          </button>
+          <div className="ep-head-actions">
+            <button className="tb" onClick={reset} disabled={!edited} title="Reset all sliders">
+              <Icon name="refresh" size={14} /> Reset
+            </button>
+            {mobile && onClose && <button className="tb primary" onClick={onClose}>Done</button>}
+          </div>
         </header>
 
         <AiCard
@@ -336,9 +389,13 @@ export function Edit({ shot, toast, onEdited }: Props) {
             <button role="radio" aria-checked={format === 'jpeg'} className={format === 'jpeg' ? 'on' : ''} onClick={() => setFormat('jpeg')}>JPEG</button>
             <button role="radio" aria-checked={format === 'tiff'} className={format === 'tiff' ? 'on' : ''} onClick={() => setFormat('tiff')} title="16-bit TIFF, for further editing">TIFF 16</button>
           </div>
-          <button className="tb primary ep-export" disabled={!work || busy === 'export'} onClick={() => void runExport()}>
-            {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : <>Export {format === 'jpeg' ? 'JPEG' : 'TIFF'}</>}
+          <button className="tb ep-saveas" disabled={!work || !!busy} onClick={() => void runSaveAs()} title={desktop ? 'Choose where to save this photo' : 'Download this photo'}>
+            {busy === 'saveas' ? <span className="spin" /> : 'Save as…'}
           </button>
+          <button className="tb primary ep-export" disabled={!work || !!busy} onClick={() => void runExport()} title="Full size into this session's Edited folder, synced with the photo">
+            {busy === 'export' ? <><span className="spin dark" /> Exporting…</> : 'Export'}
+          </button>
+          <div className="ep-foot-note">Export saves to <b>{shot.session}/Edited</b> and syncs with the photo.</div>
         </footer>
       </aside>
 
@@ -377,7 +434,7 @@ function AiCard(p: {
   onModel: (m: string) => void
   look: string
   onLook: (l: string) => void
-  busy: 'ai' | 'auto' | 'export' | null
+  busy: 'ai' | 'auto' | 'export' | 'saveas' | null
   ready: boolean
   onAi: () => void
   onAuto: () => void
@@ -429,7 +486,8 @@ function AiCard(p: {
           </motion.div>
         )}
       </AnimatePresence>
-      {(none || setup) && (
+      {(none || setup) && isRemote && <p className="ep-keys-note">Add an AI key on the ShotDrop computer to use AI grade here.</p>}
+      {(none || setup) && !isRemote && (
         <div className="ep-keys">
           {none && <p>Add an Anthropic or Nous key to grade with AI. It's stored on this computer only.</p>}
           <div className="ep-keys-row">

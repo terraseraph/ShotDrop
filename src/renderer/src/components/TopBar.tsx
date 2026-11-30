@@ -14,8 +14,7 @@ const VIEWS: { id: View; label: string; key: string; icon: string }[] = [
   { id: 'loupe', label: 'Loupe', key: 'L', icon: 'loupe' },
   { id: 'grid', label: 'Grid', key: 'G', icon: 'grid' },
   { id: 'compare', label: 'Compare', key: 'C', icon: 'compare' },
-  // Edit decodes RAWs and may call AI APIs, so it's only offered on the ShotDrop computer.
-  ...(isRemote ? [] : [{ id: 'edit' as const, label: 'Edit', key: 'D', icon: 'edit' }])
+  { id: 'edit', label: 'Edit', key: 'D', icon: 'edit' }
 ]
 
 interface Props {

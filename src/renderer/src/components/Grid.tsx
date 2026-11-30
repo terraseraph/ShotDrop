@@ -297,6 +297,7 @@ export function Grid(p: Props) {
         <span className="gx-t">
           {fresh && <span className="badge new">new</span>}
           {best && <span className="badge best">best</span>}
+          {s.edits?.length > 0 && <span className="badge edited">edited</span>}
           {video && <span className="badge">VIDEO</span>}
         </span>
         <span className="gx-b">

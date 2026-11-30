@@ -111,7 +111,9 @@ function cacheToMeta(r: SessionCacheRow): SessionMeta {
   return m
 }
 
-const KIND_RANK: Record<FileKind, number> = { jpeg: 0, heif: 1, raw: 2, video: 4, sidecar: 8, other: 3 }
+const KIND_RANK: Record<FileKind, number> = { jpeg: 0, heif: 1, raw: 2, video: 4, sidecar: 8, edit: 9, other: 3 }
+/** Files that belong to a shot but aren't one of its photos: XMP sidecars and Edit-mode exports. */
+const DERIVED = new Set<FileKind>(['sidecar', 'edit'])
 
 /** All database access for shots, files and sync state. */
 export class Library {
@@ -152,7 +154,7 @@ export class Library {
 
   /** The file the preview should be rendered from: JPEG beats HEIF beats RAW. */
   bestPreviewSource(shotId: number): FileRow | undefined {
-    const files = this.files(shotId).filter((f) => f.kind !== 'sidecar')
+    const files = this.files(shotId).filter((f) => !DERIVED.has(f.kind))
     return files.sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind])[0]
   }
 
@@ -202,6 +204,10 @@ export class Library {
 
   sidecarFile(shotId: number): FileRow | undefined {
     return this.db.prepare(`SELECT * FROM files WHERE shot_id = ? AND kind = 'sidecar'`).get(shotId) as FileRow | undefined
+  }
+
+  fileByPath(path: string): FileRow | undefined {
+    return this.db.prepare(`SELECT * FROM files WHERE path = ?`).get(path) as FileRow | undefined
   }
 
   setFileSize(fileId: number, size: number): void {
@@ -761,7 +767,8 @@ export class Library {
       hash: r.hash,
       faces: r.faces,
       blink: r.blink,
-      files: files.filter((f) => f.kind !== 'sidecar').map((f) => ({ id: f.id, name: f.name, kind: f.kind, size: f.size })),
+      files: files.filter((f) => !DERIVED.has(f.kind)).map((f) => ({ id: f.id, name: f.name, kind: f.kind, size: f.size })),
+      edits: files.filter((f) => f.kind === 'edit').map((f) => ({ id: f.id, name: f.name, kind: f.kind, size: f.size })),
       sync
     }
   }

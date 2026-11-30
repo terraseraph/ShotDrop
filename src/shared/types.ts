@@ -3,7 +3,8 @@ import type { TransferJob, RemoteOp } from './remote'
 
 export type Flag = -1 | 0 | 1 // reject | none | pick
 export type Label = 'red' | 'yellow' | 'green' | 'blue' | 'purple' | null
-export type FileKind = 'jpeg' | 'heif' | 'raw' | 'video' | 'sidecar' | 'other'
+/** 'edit': an Edit-mode export saved in the session's Edited folder. Tracked and synced with its shot, never a shot of its own. */
+export type FileKind = 'jpeg' | 'heif' | 'raw' | 'video' | 'sidecar' | 'edit' | 'other'
 export type SyncStatus = 'pending' | 'running' | 'done' | 'error'
 export type RatingSystem = 'thumbs' | 'stars'
 
@@ -41,6 +42,8 @@ export interface Shot {
   faces: number | null // faces found; null = not scanned yet
   blink: number | null // worst eye closure among faces, 0 open .. 1 shut; null = none/unscanned
   files: ShotFile[]
+  /** Edit-mode exports in <session>/Edited (also synced). Not part of `files`. */
+  edits: ShotFile[]
   sync: Record<string, SyncStatus> // destinationId -> aggregate status
 }
 

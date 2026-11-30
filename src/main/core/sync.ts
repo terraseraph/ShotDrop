@@ -446,9 +446,11 @@ function wants(d: Destination, f: FileRow, picked: boolean, shotKinds: Set<FileK
   }
   if (f.kind === 'sidecar') {
     // A sidecar follows its photos: it goes wherever at least one of them goes.
-    const photoKinds = [...shotKinds].filter((k) => k !== 'sidecar')
+    const photoKinds = [...shotKinds].filter((k) => k !== 'sidecar' && k !== 'edit')
     return photoKinds.some((k) => wants(d, { ...f, kind: k }, picked, shotKinds))
   }
+  // An Edit-mode export is finished output: it goes everywhere except RAW-only archives.
+  if (f.kind === 'edit') return d.filter !== 'raw'
   switch (d.filter) {
     case 'jpeg':
       return f.kind === 'jpeg' || f.kind === 'heif'

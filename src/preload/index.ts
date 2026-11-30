@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('shotdrop', {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke('pick-folder'),
   /** Real path of a File dropped from Explorer (File.path is gone in recent Electron). */
   pathForFile: (file: File): string => webUtils.getPathForFile(file),
+  /** Native Save dialog; resolves to the chosen path or null. */
+  saveAs: (defaultName: string): Promise<string | null> => ipcRenderer.invoke('save-as', defaultName),
   reveal: (path: string): Promise<void> => ipcRenderer.invoke('reveal', path),
   openPath: (path: string): Promise<string> => ipcRenderer.invoke('open-path', path),
   editors: (): Promise<{ id: string; name: string }[]> => ipcRenderer.invoke('editors'),

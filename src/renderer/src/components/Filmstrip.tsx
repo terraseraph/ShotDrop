@@ -66,6 +66,7 @@ export function Filmstrip({ shots, selectedId, freshIds, follow, cull, onSelect 
                 {c?.soft && <span className="badge">soft</span>}
                 {c?.blink && <span className="badge">eyes closed</span>}
                 {c && c.size > 1 && c.best && <span className="badge best">best</span>}
+                {s.edits?.length > 0 && <span className="badge edited">edited</span>}
                 {fresh && <span className="badge new">new</span>}
               </span>
             </motion.button>

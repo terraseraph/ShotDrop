@@ -102,3 +102,36 @@
 .ep-consent p { margin: 0 0 16px; color: var(--muted); line-height: 1.45; font-size: 13px; }
 .ep-consent-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .sheet-backdrop:has(.ep-consent) { align-items: center; justify-content: center; }
+
+/* ---- saved state, Save as, footer note ---- */
+.ep-head-actions { display: flex; gap: 6px; align-items: center; }
+.ep-saved { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--live-dim); color: var(--live); font-size: 11px; }
+.ep-foot { grid-template-columns: auto auto 1fr; }
+.ep-saveas { height: 32px; background: var(--panel-3); justify-content: center; }
+.ep-foot-note { grid-column: 1 / -1; font-size: 11px; color: var(--faint); }
+.ep-foot-note b { color: var(--text-2); font-weight: 500; }
+.ep-keys-note { margin: 0; font-size: 12px; color: var(--muted); }
+.badge.edited { background: var(--accent-dim); color: var(--accent); }
+
+/* ---- phone: photo on top, controls below ---- */
+.edit-row.mobile { flex-direction: column; min-height: 0; }
+.edit-row.mobile .edit-stage { flex: 0 0 auto; height: 46dvh; padding: 8px 8px 0; }
+.edit-row.mobile .edit-canvas { min-height: 0; touch-action: none; -webkit-touch-callout: none; }
+.edit-row.mobile .edit-hint { opacity: 1; }
+.edit-row.mobile .edit-canvas .edit-hist { transform: scale(0.8); transform-origin: top right; }
+.edit-row.mobile .edit-panel { flex: 1 1 auto; width: auto; border-left: 0; min-height: 0; }
+.edit-row.mobile .ep-head { padding: 10px 12px 8px; }
+.edit-row.mobile .ep-scroll { -webkit-overflow-scrolling: touch; }
+.edit-row.mobile .ep-group-h { padding: 14px 12px; font-size: 13px; }
+.edit-row.mobile .ep-slider { font-size: 13px; row-gap: 8px; }
+.edit-row.mobile .ep-sl-track input { inset: -14px 0; }
+.edit-row.mobile .ep-sl-track input::-webkit-slider-runnable-track { height: 32px; }
+.edit-row.mobile .ep-sl-track input::-webkit-slider-thumb { width: 22px; height: 22px; margin-top: 5px; }
+.edit-row.mobile .ep-foot { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+.edit-row.mobile .ep-export, .edit-row.mobile .ep-saveas, .edit-row.mobile .ep-ai-go, .edit-row.mobile .ep-auto { height: 40px; }
+.m-cull .cull.on { color: var(--accent); }
+/* Phone: the whole panel scrolls (header, AI card, sliders); Export stays pinned at the bottom. */
+.edit-row.mobile .edit-stage { height: 42dvh; }
+.edit-row.mobile .edit-panel { overflow-y: auto; overscroll-behavior: contain; }
+.edit-row.mobile .ep-scroll { flex: none; overflow: visible; min-height: auto; }
+.edit-row.mobile .ep-foot { position: sticky; bottom: 0; background: var(--bg); z-index: 1; margin-top: auto; }

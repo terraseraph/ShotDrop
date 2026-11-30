@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { Destination } from '@shared/types'
 import type { RemoteOp } from '@shared/remote'
 import type { Core } from './index'
@@ -229,9 +229,11 @@ export class RemoteOpsService {
     for (const id of new Set(shotIds)) {
       const shot = lib.get(id)
       if (!shot || shot.session === toFolder) continue
+      // Keep each file's place inside the session (an edit stays in <session>/Edited).
       const files = lib.files(id).map((f) => {
-        const base = basename(f.path)
-        return { fileId: f.id, from: f.path, to: join(destDir, base), fromRel: f.rel_path, toRel: `${toFolder}/${base}` }
+        const sub = f.rel_path.split('/').slice(1)
+        const inner = sub.length ? sub : [basename(f.path)]
+        return { fileId: f.id, from: f.path, to: join(destDir, ...inner), fromRel: f.rel_path, toRel: `${toFolder}/${inner.join('/')}` }
       })
       // A same-named file already there would be overwritten: leave this shot where it is.
       if (files.some((f) => existsSync(f.to)) || lib.shotKeyTaken(`${toFolder}/${shot.name.toLowerCase()}`)) continue
@@ -252,6 +254,7 @@ export class RemoteOpsService {
         const done: typeof p.files = []
         try {
           for (const f of p.files) {
+            mkdirSync(dirname(f.to), { recursive: true })
             await rename(f.from, f.to)
             done.push(f)
           }

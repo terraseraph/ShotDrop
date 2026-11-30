@@ -45,6 +45,15 @@ ipcMain.handle('pick-folder', async () => {
   const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
   return r.canceled ? null : r.filePaths[0]
 })
+// Edit mode "Save as…": the native Save dialog; the renderer then asks the API to write the edit there.
+ipcMain.handle('save-as', async (_e, defaultName: string) => {
+  const tiff = /\.tiff?$/i.test(defaultName)
+  const r = await dialog.showSaveDialog({
+    defaultPath: join(app.getPath('pictures'), defaultName),
+    filters: tiff ? [{ name: 'TIFF image (16-bit)', extensions: ['tif', 'tiff'] }] : [{ name: 'JPEG image', extensions: ['jpg', 'jpeg'] }]
+  })
+  return r.canceled || !r.filePath ? null : r.filePath
+})
 ipcMain.handle('reveal', (_e, path: string) => shell.showItemInFolder(path))
 ipcMain.handle('open-path', (_e, path: string) => shell.openPath(path))
 

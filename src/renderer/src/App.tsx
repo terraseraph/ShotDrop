@@ -218,7 +218,7 @@ export default function App() {
       else if (k === 'l' || k === 'L') setView('loupe')
       else if (k === 'f' || k === 'F') setFollow((f) => !f)
       else if (k === 'g' || k === 'G') setView('grid')
-      else if ((k === 'd' || k === 'D') && !isRemote && !mobile) setView('edit')
+      else if ((k === 'd' || k === 'D') && !mobile) setView('edit')
       else if (k === 'e' || k === 'E' || (k === 'Enter' && view === 'grid')) setView('loupe')
       else if (k === 'Escape' && view === 'edit') setView('loupe')
       else if (k === 'Escape' && view === 'loupe') setView('grid')
@@ -346,7 +346,7 @@ export default function App() {
                 mobile ? (
                   <>
                     <MobileLoupe shot={selected} position={Math.min(2, index)} neighbours={Math.min(5, visible.length)} burst={burst} onPrev={() => move(-1)} onNext={() => move(1)} />
-                    <ActionBar shot={selected} onPatch={patchSelected} onBurst={burst && burst.size > 1 && best ? () => select(best.id) : null} onShare={share} />
+                    <ActionBar shot={selected} onPatch={patchSelected} onBurst={burst && burst.size > 1 && best ? () => select(best.id) : null} onShare={share} onEdit={() => setView('edit')} />
                     <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} />
                   </>
                 ) : (
@@ -361,10 +361,10 @@ export default function App() {
                     <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} />
                   </>
                 )
-              ) : view === 'edit' && !mobile && !isRemote ? (
+              ) : view === 'edit' ? (
                 <>
-                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} />
-                  <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} />
+                  <Edit shot={selected} toast={lib.toast} onEdited={onEdited} mobile={mobile} onClose={() => setView('loupe')} />
+                  {!mobile && <Filmstrip shots={visible} selectedId={selected?.id ?? null} freshIds={freshIds} follow={follow} cull={cull} onSelect={select} />}
                 </>
               ) : view === 'grid' ? (
                 <Grid
@@ -413,8 +413,8 @@ export default function App() {
         )}
       </div>
 
-      {!(mobile && view === 'grid') && <Dock status={lib.status} onSync={onSync} onPhone={() => setPhoneOpen(true)} mobile={mobile} />}
-      {mobile && view !== 'grid' && <TabBar current={tab} />}
+      {!(mobile && (view === 'grid' || view === 'edit')) && <Dock status={lib.status} onSync={onSync} onPhone={() => setPhoneOpen(true)} mobile={mobile} />}
+      {mobile && view !== 'grid' && view !== 'edit' && <TabBar current={tab} />}
 
       {settingsOpen && !isRemote && !mobile && <SettingsDrawer status={lib.status} tab={settingsTab} onClose={() => setSettingsOpen(false)} toast={lib.toast} onSetup={() => { setSettingsOpen(false); setSetupOpen(true) }} onOpenSync={() => { setSettingsOpen(false); setSyncOpen(true) }} />}
       {syncOpen && !isRemote && !mobile && <SyncPage status={lib.status} toast={lib.toast} onClose={() => setSyncOpen(false)} />}

@@ -67,6 +67,12 @@ export class Core {
     this.meta = new MetadataStore(join(opts.dataDir, 'cache'))
     this.sync = new SyncService(this.lib, this.bus, () => this.settings, () => this.emitStatus(), this.cloud, opts.trash)
     this.sync.thumbFor = (shotId) => this.previews.thumbPath(shotId)
+    this.grade.hooks.editSaved = (fileId, shotId, replaced) => {
+      if (replaced) this.sync.sidecarChanged(fileId, shotId)
+      else this.sync.fileAdded(fileId, shotId)
+      const shot = this.lib.get(shotId)
+      if (shot) this.bus.emit({ type: 'shot:updated', shot })
+    }
     this.xmp = new XmpService(
       this.lib,
       this.bus,

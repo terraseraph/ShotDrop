@@ -9,6 +9,7 @@ import { fileKind, isImage, readExif } from './media'
 import type { Bus } from './events'
 import { XmpService } from './xmp'
 import { rebuildSessions } from './sessions'
+import { EDITED_DIR } from './grade'
 
 export interface IngestOptions {
   /**
@@ -171,10 +172,13 @@ export class Ingestor {
     return false
   }
 
-  /** Anything under a dot folder or dot file inside the library (.incoming, .trash...). */
+  /** Anything under a dot folder or dot file inside the library (.incoming, .trash...), and a session's Edited
+   *  folder: Edit-mode exports are files of their shot (kind 'edit'), never new shots. */
   private isHidden(libDir: string, p: string): boolean {
     const rel = relative(libDir, p)
-    return rel !== '' && rel.split(sep).some((part) => part.startsWith('.'))
+    if (rel === '') return false
+    const parts = rel.split(sep)
+    return parts.some((part) => part.startsWith('.')) || (parts.length >= 2 && parts[1].toLowerCase() === EDITED_DIR.toLowerCase())
   }
 
   /** Loose files at the library root go into a day folder; files already in a subfolder stay put. */

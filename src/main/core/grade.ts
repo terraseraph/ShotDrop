@@ -2,8 +2,10 @@
 // grades, and full-resolution export through the same pipeline (src/shared/grade.ts). Originals are never modified.
 import sharp from 'sharp'
 import { exiftool } from 'exiftool-vendored'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, parse, dirname } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { randomUUID } from 'node:crypto'
+import { dirname, extname, join, relative, sep } from 'node:path'
 import {
   BASE_JPEG, BASE_RAW, analyse, applyPixel, autoRecipe, prepare, render, sanitize, srgbToLinear,
   type Base, type GradeStats, type Recipe, type RecipeMeta
@@ -19,7 +21,14 @@ const WORK_EDGE = 2048
 const MAGIC = 'SDW1'
 
 export interface GradeState { recipe: Recipe; meta: RecipeMeta | null; source: 'raw' | 'jpeg' }
-export interface GradeExport { format: 'jpeg' | 'tiff'; quality: number; dir?: string }
+export interface GradeExport { format: 'jpeg' | 'tiff'; quality: number }
+
+/** Edit-mode exports live in <session>/Edited/<name>_edit.jpg|tif inside the library: tracked as kind 'edit' files of
+ *  their shot, synced with it, skipped by ingest. Re-exporting replaces the file (and re-sends it). */
+export const EDITED_DIR = 'Edited'
+
+/** Hooks into the rest of Core, set after construction (sync is created later). */
+export interface GradeHooks { editSaved: (fileId: number, shotId: number, replaced: boolean) => void }
 
 const SIZE_TAGS = ['ExifImageWidth', 'ExifImageHeight', 'ImageWidth', 'ImageHeight', 'RelatedImageWidth', 'RelatedImageLength']
 
@@ -28,6 +37,8 @@ export class GradeService {
   private dir: string
   private stats = new Map<string, GradeStats>()
   private inflight = new Map<string, Promise<string>>()
+
+  hooks: GradeHooks = { editSaved: () => undefined }
 
   constructor(private db: DB, private lib: Library, dataDir: string, cacheDir: string, private libraryDir: () => string) {
     this.dir = join(cacheDir, 'grade')
@@ -145,10 +156,65 @@ export class GradeService {
     return this.set(shotId, r.recipe, { by: 'ai', model: r.model })
   }
 
-  /** Full-resolution export through the CPU pipeline. Default folder: "<library>/../ShotDrop Edits/<session>". */
-  async export(shotId: number, o: GradeExport): Promise<string> {
+  /** Export into the session's Edited folder, as a tracked, synced file of the shot. Returns its path. */
+  async saveEdit(shotId: number, o: GradeExport): Promise<string> {
+    const shot = this.lib.get(shotId)
+    const photo = this.lib.bestPreviewSource(shotId)
+    if (!shot || !photo) throw new Error('Shot not found')
+    const dir = join(dirname(photo.path), EDITED_DIR)
+    mkdirSync(dir, { recursive: true })
+    const dest = join(dir, `${shot.name}_edit.${o.format === 'tiff' ? 'tif' : 'jpg'}`)
+    // Render beside it, then swap in: sync or another program never sees a half-written file.
+    // Hidden name with the real extension, so exiftool still knows the format.
+    const part = join(dir, `.${randomUUID().slice(0, 8)}-${dest.split(sep).pop()}`)
+    try {
+      await this.renderTo(shotId, o, part)
+      renameSync(part, dest)
+    } finally {
+      rmSync(part, { force: true })
+    }
+    const size = statSync(dest).size
+    const have = this.lib.fileByPath(dest)
+    if (have) {
+      this.lib.setFileSize(have.id, size)
+      this.hooks.editSaved(have.id, shotId, true)
+    } else {
+      const id = this.lib.addFile({
+        shot_id: shotId,
+        path: dest,
+        rel_path: relative(this.libraryDir(), dest).split(sep).join('/'),
+        name: dest.split(sep).pop()!,
+        kind: 'edit',
+        size,
+        hash: `edit:${shotId}:${extname(dest).slice(1)}`
+      })
+      this.hooks.editSaved(id, shotId, false)
+    }
+    return dest
+  }
+
+  /** Save as: write the edit to a path the user picked (desktop app only). Not tracked or synced. */
+  async saveAs(shotId: number, o: GradeExport, file: string): Promise<string> {
+    if (!this.lib.get(shotId)) throw new Error('Shot not found')
+    mkdirSync(dirname(file), { recursive: true })
+    await this.renderTo(shotId, o, file)
+    return file
+  }
+
+  /** Renders to a temp file for a browser download (phones, remote browsers). The caller deletes it. */
+  async renderTemp(shotId: number, o: GradeExport): Promise<{ path: string; name: string }> {
     const shot = this.lib.get(shotId)
     if (!shot) throw new Error('Shot not found')
+    const name = `${shot.name}_edit.${o.format === 'tiff' ? 'tif' : 'jpg'}`
+    const dir = join(tmpdir(), 'shotdrop-export', randomUUID())
+    mkdirSync(dir, { recursive: true })
+    const path = join(dir, name)
+    await this.renderTo(shotId, o, path)
+    return { path, name }
+  }
+
+  /** Full-resolution render of the shot's recipe through the CPU pipeline into `dest` (JPEG or 16-bit TIFF, sRGB). */
+  private async renderTo(shotId: number, o: GradeExport, dest: string): Promise<void> {
     const { raw, jpeg } = this.files(shotId)
     const p = prepare(this.get(shotId).recipe, this.base(shotId))
     let w: number, h: number
@@ -178,12 +244,6 @@ export class GradeService {
       })
     } else throw new Error('Nothing to export')
 
-    const dir = o.dir || join(dirname(this.libraryDir()), 'ShotDrop Edits', shot.session)
-    mkdirSync(dir, { recursive: true })
-    const ext = tiff ? 'tif' : 'jpg'
-    const base = parse(shot.name).name + '_edit'
-    let dest = join(dir, `${base}.${ext}`)
-    for (let n = 2; existsSync(dest); n++) dest = join(dir, `${base}-${n}.${ext}`)
     const img = sharp(out, { raw: { width: w, height: h, channels: 3, ...(tiff ? { depth: 'ushort' as const } : {}) } }).withIccProfile('srgb')
     if (tiff) await img.toColourspace('rgb16').tiff({ compression: 'lzw' }).toFile(dest)
     else await img.jpeg({ quality: Math.min(100, Math.max(1, Math.round(o.quality))), chromaSubsampling: '4:4:4' }).toFile(dest)
@@ -192,7 +252,6 @@ export class GradeService {
       const args = ['-overwrite_original', '-TagsFromFile', meta, '-all:all', ...SIZE_TAGS.flatMap((t) => ['-x', t]), '-Orientation#=1', '-ThumbnailImage=', '-PreviewImage=', '-JpgFromRaw=', '-Software=ShotDrop']
       await exiftool.write(dest, {}, args).catch(() => undefined)
     }
-    return dest
   }
 }
 

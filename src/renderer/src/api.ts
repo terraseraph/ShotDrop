@@ -14,6 +14,8 @@ interface DesktopBridge {
   apiBase: string
   desktop: true
   pickFolder: () => Promise<string | null>
+  /** Native Save dialog (older desktop builds lack it). */
+  saveAs?: (defaultName: string) => Promise<string | null>
   reveal: (path: string) => Promise<void>
   openPath: (path: string) => Promise<string>
   editors: () => Promise<{ id: string; name: string }[]>
@@ -169,7 +171,12 @@ export const api = {
   saveGrade: (id: number, recipe: Recipe) => req<GradeState>('PUT', `/api/shots/${id}/grade`, { recipe }),
   autoGrade: (id: number) => req<GradeState>('POST', `/api/shots/${id}/grade/auto`),
   aiGrade: (id: number, b: { model?: string; look?: string }) => req<GradeState>('POST', `/api/shots/${id}/grade/ai`, b),
-  exportGrade: (id: number, b: { format: 'jpeg' | 'tiff'; quality?: number; dir?: string }) => req<{ path: string }>('POST', `/api/shots/${id}/grade/export`, b),
+  /** Export into <session>/Edited: tracked with the shot and synced to its destinations. */
+  exportGrade: (id: number, b: { format: 'jpeg' | 'tiff'; quality?: number }) => req<{ path: string }>('POST', `/api/shots/${id}/grade/export`, b),
+  /** Desktop app: write the edit to a path from the native Save dialog. */
+  saveGradeAs: (id: number, b: { format: 'jpeg' | 'tiff'; quality?: number; file: string }) => req<{ path: string }>('POST', `/api/shots/${id}/grade/save-as`, b),
+  /** Browsers and phones: the full-size edit as a download. */
+  gradeDownloadUrl: (id: number, format: 'jpeg' | 'tiff') => withKey(`${base}/api/shots/${id}/grade/download?format=${format}`),
   edited: () => req<number[]>('GET', '/api/grade/edited'),
   aiState: () => req<AiState>('GET', '/api/grade/ai'),
   setAiKey: (provider: 'anthropic' | 'nous', key: string) => req<AiState>('PUT', '/api/grade/ai', { provider, key }),
