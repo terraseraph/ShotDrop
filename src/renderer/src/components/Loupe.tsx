@@ -61,7 +61,13 @@ export function Loupe({ shot, fresh, follow, burst, picksDest, onPatch, onPrev, 
     }
   }, [shot?.id, shot?.files.length])
 
-  useEffect(() => setLoaded(false), [src])
+  // An image already in the browser cache can finish loading before this runs, so check it instead of assuming
+  // "not loaded": blindly resetting left a fully loaded photo hidden behind the blurred thumbnail.
+  const imgRef = useRef<HTMLImageElement>(null)
+  useEffect(() => {
+    const el = imgRef.current
+    setLoaded(!!el && el.complete && el.naturalWidth > 0)
+  }, [src, shot?.id, zoom])
 
   const shotId = shot?.id
   useEffect(() => {
@@ -173,7 +179,7 @@ export function Loupe({ shot, fresh, follow, burst, picksDest, onPatch, onPrev, 
           ) : (
             <>
               <img className="loupe-thumb" src={api.thumbUrl(shot)} alt="" aria-hidden />
-              <img key={`${shot.id}-${src}`} className={`loupe-img ${loaded ? 'ready' : ''}`} src={fitSrc} alt={shot.name} onLoad={() => setLoaded(true)} draggable={false} />
+              <img ref={imgRef} key={`${shot.id}-${src}`} className={`loupe-img ${loaded ? 'ready' : ''}`} src={fitSrc} alt={shot.name} onLoad={() => setLoaded(true)} draggable={false} />
             </>
           )
         ) : (

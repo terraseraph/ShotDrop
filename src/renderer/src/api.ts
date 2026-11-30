@@ -110,9 +110,7 @@ export const api = {
   setCurrentSession: (folder: string | null, endAfterMin?: number) => req<{ folder: string | null; endsAt: number | null }>('PUT', '/api/ingest/current-session', { folder, endAfterMin }),
   /** Calls back when the current session (or any session's details) changed, on this or another device. Returns an unsubscribe. */
   onSessionChanged(fn: () => void): () => void {
-    const es = new EventSource(withKey(`${base}/api/events`))
-    es.addEventListener('session:changed', () => fn())
-    return () => es.close()
+    return subscribe('session:changed', () => fn())
   },
   patchSession: (folder: string, b: { name?: string; client?: string; notes?: string }) => req<Session & SessionRow>('PATCH', `/api/sessions/${encodeURIComponent(folder)}`, b),
   moveToSession: (folder: string, shotIds: number[]) => req<{ moved: number }>('POST', `/api/sessions/${encodeURIComponent(folder)}/move`, { shotIds }),
@@ -209,18 +207,17 @@ export const api = {
   deleteFrom: (destId: string, b: { paths: string[] }) => req<{ deleted: number }>('POST', `/api/destinations/${destId}/delete`, b),
   adoptFolder: (destId: string, b: { path: string; name: string; client?: string }) => req<SessionMeta>('POST', `/api/destinations/${destId}/adopt`, b),
   onTransfer(fn: (j: TransferJob) => void): () => void {
-    const es = new EventSource(withKey(`${base}/api/events`))
-    es.addEventListener('transfer:progress', (m) => { const { type: _t, ...job } = JSON.parse((m as MessageEvent).data) as Extract<ServerEvent, { type: 'transfer:progress' }>; fn(job) })
-    return () => es.close()
+    return subscribe('transfer:progress', (data) => {
+      const { type: _t, ...job } = JSON.parse(data) as Extract<ServerEvent, { type: 'transfer:progress' }>
+      fn(job)
+    })
   },
   /** Calls back when a live listing of `destId` changed. Returns an unsubscribe. */
   onBrowseUpdated(fn: (destId: string, path: string) => void): () => void {
-    const es = new EventSource(withKey(`${base}/api/events`))
-    es.addEventListener('browse:updated', (m) => {
-      const e = JSON.parse((m as MessageEvent).data) as Extract<ServerEvent, { type: 'browse:updated' }>
+    return subscribe('browse:updated', (data) => {
+      const e = JSON.parse(data) as Extract<ServerEvent, { type: 'browse:updated' }>
       fn(e.destId, e.path)
     })
-    return () => es.close()
   },
 
   // Images are served `immutable` and ids restart at 1 per library, so the URL carries a version.
@@ -235,12 +232,64 @@ export const api = {
     withKey(`${base}/api/shots/${s.id}/original?v=${ver(s)}${fileId ? `&file=${fileId}` : ''}`),
 
   events(onEvent: (e: ServerEvent) => void, onError: () => void): () => void {
-    const es = new EventSource(withKey(`${base}/api/events`))
     const types: ServerEvent['type'][] = ['shot:added', 'shot:updated', 'shot:removed', 'status', 'ingest:error']
-    for (const t of types) es.addEventListener(t, (m) => onEvent(JSON.parse((m as MessageEvent).data)))
-    es.onerror = onError
-    return () => es.close()
+    const offs = types.map((t) => subscribe(t, (data) => onEvent(JSON.parse(data))))
+    errorSubs.add(onError)
+    return () => {
+      offs.forEach((off) => off())
+      errorSubs.delete(onError)
+      closeIfIdle()
+    }
   }
+}
+
+// ---- one shared /api/events stream ----
+// Browsers allow 6 connections per server over HTTP/1.1, and an event stream holds one for as long as it's open. A stream
+// per feature (library, transfers, sessions, browse...) used them all up once destinations were set, and every other
+// request (previews, Edit's working image) then waited forever. All subscribers now share one stream.
+type Handler = (data: string) => void
+const handlers = new Map<string, Set<Handler>>()
+const errorSubs = new Set<() => void>()
+/** The server sends `status` when a stream opens; replay it to subscribers that join an already-open stream. */
+const lastData = new Map<string, string>()
+const REPLAY = new Set(['status'])
+let stream: EventSource | null = null
+
+function listen(es: EventSource, type: string): void {
+  es.addEventListener(type, (m) => {
+    const data = (m as MessageEvent).data as string
+    if (REPLAY.has(type)) lastData.set(type, data)
+    for (const fn of handlers.get(type) ?? []) fn(data)
+  })
+}
+
+function subscribe(type: string, fn: Handler): () => void {
+  // A closed stream (server refused it, e.g. a new PIN) is replaced rather than reused.
+  if (stream && stream.readyState === EventSource.CLOSED) stream = null
+  if (!stream) {
+    stream = new EventSource(withKey(`${base}/api/events`))
+    stream.onerror = () => errorSubs.forEach((f) => f())
+    lastData.clear()
+    for (const t of handlers.keys()) listen(stream, t)
+  }
+  let set = handlers.get(type)
+  if (!set) {
+    handlers.set(type, (set = new Set()))
+    listen(stream, type)
+  }
+  set.add(fn)
+  const replay = lastData.get(type)
+  if (replay !== undefined) queueMicrotask(() => set.has(fn) && fn(replay))
+  return () => {
+    set.delete(fn)
+    closeIfIdle()
+  }
+}
+
+function closeIfIdle(): void {
+  if (!stream || errorSubs.size || [...handlers.values()].some((s) => s.size)) return
+  stream.close()
+  stream = null
 }
 
 /** Spread on a thumbnail <img>: in the desktop app, dragging it hands the photo to the OS (Explorer, mail, Lightroom...). */
