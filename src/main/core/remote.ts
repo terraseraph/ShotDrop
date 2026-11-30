@@ -337,8 +337,19 @@ class RcloneFs implements RemoteFs {
     const f = safeRel(from)
     const t = safeRel(to)
     await this.viaRcd(
-      (d) => d.rc('operations/movefile', { srcFs: this.fsArg(), srcRemote: f, dstFs: this.fsArg(), dstRemote: t }),
-      () => this.run(['moveto', this.at(from), this.at(to)])
+      async (d) => {
+        try {
+          await d.rc('operations/movefile', { srcFs: this.fsArg(), srcRemote: f, dstFs: this.fsArg(), dstRemote: t })
+        } catch (e) {
+          // movefile is for files only; a session rename moves a whole folder. sync/move is the rc form of `moveto` for a
+          // directory (server-side on Drive, and it merges into a folder that already exists, like moveto does).
+          if (!(e instanceof RcError) || !/is a directory/i.test(e.message)) throw e
+          await d.rc('sync/move', { srcFs: this.at(f), dstFs: this.at(t), deleteEmptySrcDirs: true })
+          // deleteEmptySrcDirs clears the folders inside; the (now empty) source folder itself can stay behind on Drive.
+          await d.rc('operations/rmdir', { fs: this.fsArg(), remote: f }).catch(() => undefined)
+        }
+      },
+      () => this.run(['moveto', this.at(from), this.at(to)]).then(() => undefined)
     )
   }
 

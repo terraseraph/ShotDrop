@@ -10,8 +10,17 @@ import { isUnreachable, offlineDelay, type SyncError } from './retry'
 import type { CloudAccounts } from './cloud'
 import { isPhotoKind, kindOfName, thumbRel, thumbsDirOf } from './remote'
 
-const CONCURRENCY = 2
+/** Uploads (or deletes) in flight per destination: a slow or throttled one must not hold up the others. */
+const PER_DEST = 2
+/** ...and across all of them, so a dozen destinations don't open a dozen rclone processes at once. */
+const MAX_ACTIVE = 6
 const MAX_ATTEMPTS = 5 // real errors only; an unreachable destination waits without spending these
+/**
+ * How far down the pending queue pump() looks for something it can start. Jobs at the head can be unstartable for a
+ * while (their path is held by a rename, or a queued remote move owns their target), and reading only as many rows as
+ * there are free slots let two such jobs starve every destination behind them.
+ */
+const SCAN = 200
 
 function run(cmd: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -34,7 +43,8 @@ function unreachable(message: string): SyncError {
 
 /** Background queue pushing library files to each destination. State lives in SQLite, so it survives restarts. */
 export class SyncService {
-  private active = 0
+  /** In-flight uploads and deletes per destination id. */
+  private active = new Map<string, number>()
   private timer: NodeJS.Timeout | null = null
   rcloneAvailable = false
   private recent: { t: number; dest: string; size: number }[] = []
@@ -192,9 +202,34 @@ export class SyncService {
     for (const d of [...this.knownDirs]) if (d === base || d.startsWith(`${base}/`)) this.knownDirs.delete(d)
   }
 
+  private activeOn(destId: string): number {
+    return this.active.get(destId) ?? 0
+  }
+
+  private activeTotal(): number {
+    let n = 0
+    for (const v of this.active.values()) n += v
+    return n
+  }
+
+  private take(destId: string): void {
+    this.active.set(destId, this.activeOn(destId) + 1)
+  }
+
+  private give(destId: string): void {
+    const n = this.activeOn(destId) - 1
+    if (n > 0) this.active.set(destId, n)
+    else this.active.delete(destId)
+  }
+
+  /** A destination can take another job: under its own limit and the overall one. */
+  private hasSlot(destId: string): boolean {
+    return this.activeOn(destId) < PER_DEST && this.activeTotal() < MAX_ACTIVE
+  }
+
   pump(): void {
     this.onPump?.()
-    if (CONCURRENCY - this.active <= 0) return
+    if (this.activeTotal() >= MAX_ACTIVE) return
     const now = Date.now()
     // Unreachable and paused destinations are skipped in the query, so they can't fill the slots and starve the rest.
     const skip = [
@@ -203,20 +238,17 @@ export class SyncService {
     ]
     // Deletes first: they're quick, and they clear the way for any new upload to the same path.
     this.pumpDeletes(skip)
-    const free = CONCURRENCY - this.active
-    if (free <= 0) return
-    const jobs = this.lib.nextSyncJobs(free + this.busy.size, skip)
-    let started = 0
+    if (this.activeTotal() >= MAX_ACTIVE) return
+    const jobs = this.lib.nextSyncJobs(SCAN, skip)
     for (const job of jobs) {
-      if (started >= free) break
+      if (this.activeTotal() >= MAX_ACTIVE) break
       const dest = this.settings().destinations.find((d) => d.id === job.dest_id)
       const file = this.lib.file(job.file_id)
-      if (!dest || !dest.enabled || !file) continue
+      if (!dest || !dest.enabled || !file || !this.hasSlot(dest.id)) continue
       const key = `${dest.id}|${file.rel_path}`
       if (this.busy.has(key) || this.isHeld(file.rel_path) || this.uploadBlocked?.(dest.id, file.rel_path)) continue
-      started++
       this.busy.add(key)
-      this.active++
+      this.take(dest.id)
       this.lib.setSyncStatus(job.id, 'running')
       this.changed(file.shot_id)
       this.transfer(dest, file)
@@ -239,7 +271,7 @@ export class SyncService {
           if (job.attempts + 1 < MAX_ATTEMPTS) setTimeout(() => this.lib.retrySyncJob(job.id), 15000 * (job.attempts + 1))
         })
         .finally(() => {
-          this.active--
+          this.give(dest.id)
           this.busy.delete(key)
           this.changed(file.shot_id)
           this.pump()
@@ -248,17 +280,13 @@ export class SyncService {
   }
 
   private pumpDeletes(skip: string[]): void {
-    const free = CONCURRENCY - this.active
-    if (free <= 0) return
-    let started = 0
-    for (const job of this.lib.nextRemoteDeletes(free + this.busy.size, skip, this.settings().destinations.map((d) => d.id))) {
-      if (started >= free) break
+    for (const job of this.lib.nextRemoteDeletes(SCAN, skip, this.settings().destinations.map((d) => d.id))) {
+      if (this.activeTotal() >= MAX_ACTIVE) break
       const dest = this.settings().destinations.find((d) => d.id === job.dest_id)
       const key = `${job.dest_id}|${job.rel_path}`
-      if (!dest || !dest.enabled || this.busy.has(key)) continue
-      started++
+      if (!dest || !dest.enabled || this.busy.has(key) || !this.hasSlot(dest.id)) continue
       this.busy.add(key)
-      this.active++
+      this.take(dest.id)
       this.lib.setRemoteDeleteStatus(job.id, 'running')
       this.removeRemote(dest, job.rel_path)
         .then(() => {
@@ -278,7 +306,7 @@ export class SyncService {
           if (job.attempts + 1 < MAX_ATTEMPTS) setTimeout(() => this.lib.retryRemoteDelete(job.id), 15000 * (job.attempts + 1))
         })
         .finally(() => {
-          this.active--
+          this.give(dest.id)
           this.busy.delete(key)
           this.onState()
           this.pump()

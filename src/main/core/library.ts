@@ -556,9 +556,13 @@ export class Library {
       .all(JSON.stringify(knownDests), JSON.stringify(skipDests)) as { id: number; dest_id: string; src: string; dst: string; attempts: number }[]
   }
 
-  /** Pending or running move targets of a destination: uploads under these prefixes wait for the move. */
+  /**
+   * Targets of moves that will still run on their own: uploads under them wait. A move in 'error' is excluded: with
+   * attempts left it is back to 'pending' within a minute (and blocks again), and after the last one it waits for the
+   * user's Retry, which may never come, so holding every upload under its target meanwhile would stall the destination.
+   */
   pendingMoveTargets(destId: string): string[] {
-    return (this.db.prepare(`SELECT dst FROM remote_ops WHERE op = 'move' AND dest_id = ?`).all(destId) as { dst: string }[]).map((r) => r.dst)
+    return (this.db.prepare(`SELECT dst FROM remote_ops WHERE op = 'move' AND dest_id = ? AND status != 'error'`).all(destId) as { dst: string }[]).map((r) => r.dst)
   }
 
   remoteOp(id: number): RemoteOpRow | undefined {
