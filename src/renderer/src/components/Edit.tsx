@@ -145,7 +145,9 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
     setStrength(100)
   }
 
-  // GL context lives as long as the view.
+  // GL context lives as long as the canvas. The canvas unmounts while no shot is selected (e.g. switching days), so a
+  // new one needs its own context; the old one would keep drawing to a detached canvas.
+  const hasShot = !!shot
   useEffect(() => {
     if (!canvas.current) return
     try {
@@ -157,7 +159,7 @@ export function Edit({ shot, toast, onEdited, mobile = false, onClose, sessionSh
       glRef.current?.dispose()
       glRef.current = null
     }
-  }, [])
+  }, [hasShot])
 
   useEffect(() => {
     api.aiState().then(setAi).catch(() => undefined)
